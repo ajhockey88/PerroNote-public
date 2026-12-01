@@ -160,7 +160,7 @@ enum CallReviewDocx {
                 }
             }
         }
-        body += D.para("Footer", "Drafted with PerroNote. Reviewed from the transcript only, so mood and tone are read from words and pacing. Please check flagged moments against the recording before acting on them.")
+        body += D.para("Footer", "Reviewed from the transcript only, so mood and tone are read from words and pacing. Please check flagged moments against the recording before acting on them.")
 
         let sectPr = "<w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/><w:pgMar w:top=\"1080\" w:right=\"1440\" w:bottom=\"1080\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>"
         let document = D.xmlHeader + "\n<w:document " + D.ns + " " + extraNamespaces + "><w:body>" + body + sectPr + "</w:body></w:document>"
@@ -313,7 +313,7 @@ enum CallReviewExport {
         if !review.coaching.isEmpty {
             h += "<p style=\"margin-bottom:2px\"><b>Coaching points</b></p><ul>" + review.coaching.map { "<li>\(esc($0))</li>" }.joined() + "</ul>"
         }
-        h += "<p style=\"color:#605E5C;font-size:12px\">The full review with charts is in the attached Word document. Drafted with PerroNote from the transcript only.</p></div>"
+        h += "<p style=\"color:#605E5C;font-size:12px\">The full review with charts is in the attached Word document.</p></div>"
         return h
     }
 }
