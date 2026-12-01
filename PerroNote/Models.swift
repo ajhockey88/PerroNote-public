@@ -71,21 +71,15 @@ struct TokenUsage: Codable, Identifiable, Hashable {
 
     /// Dollars at the model's list price, or nil for a model whose price is not known here.
     var estimatedCost: Double? {
-        let price: (in: Double, out: Double)
-        switch model {
-        case "claude-sonnet-5-5", "claude-sonnet-5": price = (2, 10)
-        case "claude-haiku-5-5": price = (0.10, 0.50)
-        case "claude-opus-5-5": price = (4, 20)
-        case "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6": price = (5, 25)
-        case "claude-sonnet-4-6": price = (3, 15)
-        case "claude-haiku-4-5": price = (1, 5)
-        case "claude-fable-5-2": price = (8, 40)
-        case "claude-fable-5-1", "claude-fable-5": price = (10, 50)
-        default: return nil
-        }
+        guard let price = ClaudeModelGuide.info(for: model)?.price else { return nil }
+        return cost(at: price)
+    }
+
+    /// Dollars if the same tokens went to a model with this price.
+    func cost(at price: (input: Double, output: Double)) -> Double {
         let m = 1_000_000.0
-        return (Double(input) * price.in + Double(cacheRead) * price.in * 0.1
-                + Double(cacheWrite) * price.in * 1.25 + Double(output) * price.out) / m
+        return (Double(input) * price.input + Double(cacheRead) * price.input * 0.1
+                + Double(cacheWrite) * price.input * 1.25 + Double(output) * price.output) / m
     }
 }
 

@@ -174,12 +174,13 @@ struct SettingsView: View {
 
             Section {
                 Picker("Model", selection: $model) {
-                    Text("Default (\(NotesGenerator.defaultModel))").tag("")
-                    ForEach(claudeModels) { Text($0.displayName).tag($0.id) }
+                    Text("Default (\(defaultModelName))").tag("")
+                    ForEach(ClaudeModelGuide.sorted(claudeModels)) { Text($0.displayName).tag($0.id) }
                     if !model.isEmpty, !claudeModels.contains(where: { $0.id == model }) {
                         Text(model).tag(model)
                     }
                 }
+                modelDescription
                 Button {
                     Task { await refreshModels() }
                 } label: {
@@ -193,7 +194,7 @@ struct SettingsView: View {
             } header: {
                 Text("Claude model")
             } footer: {
-                Text((modelsMessage.map { $0 + " " } ?? "") + "Refresh models asks Anthropic for every model your API key can use, newest first. The list comes from your API account at console.anthropic.com, which is separate from a Claude Pro subscription.")
+                Text((modelsMessage.map { $0 + " " } ?? "") + "Refresh models asks Anthropic for every model your API key can use. The best and newest are at the top. The list comes from your API account at console.anthropic.com, which is separate from a Claude Pro subscription.")
             }
             .task {
                 // First visit after the update: fill the list once so the dropdown isn't empty.
@@ -422,6 +423,43 @@ struct SettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
+
+    private var defaultModelName: String {
+        claudeModels.first { $0.id == NotesGenerator.defaultModel }?.displayName ?? NotesGenerator.defaultModel
+    }
+
+    /// What the chosen model is good at and what it costs, under the dropdown.
+    @ViewBuilder private var modelDescription: some View {
+        let id = model.isEmpty ? NotesGenerator.defaultModel : model
+        let name = claudeModels.first { $0.id == id }?.displayName ?? id
+        VStack(alignment: .leading, spacing: 6) {
+            if let info = ClaudeModelGuide.info(for: id) {
+                Text(name).font(.subheadline.weight(.semibold))
+                Text(info.summary).font(.subheadline)
+                Label(ClaudeModelGuide.priceText(info.price), systemImage: "dollarsign.circle")
+                    .font(.footnote).foregroundStyle(.secondary)
+                if let perMeeting = costPerMeeting(at: info.price) {
+                    Label("About \(perMeeting.formatted(.currency(code: "USD").precision(.fractionLength(2)))) per meeting, going by your meetings so far",
+                          systemImage: "doc.text")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            } else {
+                Text(name).font(.subheadline.weight(.semibold))
+                Text("A model PerroNote doesn't have a description for yet. Its price is listed at console.anthropic.com.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    /// What an average meeting's Claude requests would cost at this price, from the tokens recorded so far.
+    private func costPerMeeting(at price: (input: Double, output: Double)) -> Double? {
+        let costs = store.meetings.compactMap { m -> Double? in
+            guard let usage = m.usage, !usage.isEmpty else { return nil }
+            return usage.reduce(0) { $0 + $1.cost(at: price) }
+        }
+        return costs.isEmpty ? nil : costs.reduce(0, +) / Double(costs.count)
+    }
 
     private func refreshModels() async {
         refreshingModels = true
