@@ -125,9 +125,6 @@ enum MeetingExport {
         rows += section("Key Dates", notes.keyDateList)
         rows += section("Open Questions", notes.openQuestions)
         rows += section("Next Steps", notes.nextSteps)
-        rows += """
-        <tr><td style="padding:24px 0 0 0;font-family:\(font);font-size:9pt;color:\(muted);">Drafted with PerroNote</td></tr>
-        """
 
         return """
         <!DOCTYPE html>

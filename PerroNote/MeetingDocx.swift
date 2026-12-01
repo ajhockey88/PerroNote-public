@@ -67,7 +67,6 @@ enum MeetingDocx {
         body += section("Key Dates", notes.keyDateList)
         body += section("Open Questions", notes.openQuestions)
         body += section("Next Steps", notes.nextSteps)
-        body += para("Footer", "Drafted with PerroNote")
 
         let sectPr = "<w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/><w:pgMar w:top=\"1080\" w:right=\"1440\" w:bottom=\"1080\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>"
         let document = xmlHeader + "\n<w:document " + ns + "><w:body>" + body + sectPr + "</w:body></w:document>"
@@ -124,7 +123,7 @@ enum MeetingDocx {
 
     static func core(title: String) -> String {
         xmlHeader + "\n" + #"<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">"#
-            + "<dc:title>\(esc(title))</dc:title><dc:creator>PerroNote</dc:creator></cp:coreProperties>"
+            + "<dc:title>\(esc(title))</dc:title></cp:coreProperties>"
     }
 
     static let xmlHeader = #"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#
