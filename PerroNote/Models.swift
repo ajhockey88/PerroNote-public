@@ -79,6 +79,7 @@ struct TokenUsage: Codable, Identifiable, Hashable {
         case "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6": price = (5, 25)
         case "claude-sonnet-4-6": price = (3, 15)
         case "claude-haiku-4-5": price = (1, 5)
+        case "claude-fable-5-2": price = (8, 40)
         case "claude-fable-5-1", "claude-fable-5": price = (10, 50)
         default: return nil
         }

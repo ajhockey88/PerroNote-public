@@ -14,6 +14,9 @@ struct SettingsView: View {
     @State private var testResult: String?
     @State private var apiKey = Keychain.get(NotesGenerator.apiKeyName) ?? ""
     @State private var model = UserDefaults.standard.string(forKey: NotesGenerator.modelDefaultsKey) ?? ""
+    @State private var claudeModels = ClaudeModels.cached
+    @State private var refreshingModels = false
+    @State private var modelsMessage: String?
     @State private var accounts = OutlookSettings.accounts
     @AppStorage(Vocabulary.key) private var vocabulary = ""
     @AppStorage(BannerSettings.showKey) private var showBanner = true
@@ -49,278 +52,25 @@ struct SettingsView: View {
                 } footer: {
                     Text("System follows your iPhone's Light or Dark setting. Paper puts every screen except Settings on a yellow legal pad.")
                 }
-                Section {
-                    SecureField("sk-ant-…", text: $apiKey)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                } header: {
-                    Text("Anthropic API key")
-                } footer: {
-                    Text("Used to draft notes from the transcript. It is stored in the iPhone Keychain and sent only to api.anthropic.com. Get one at console.anthropic.com.")
+
+                Section("Meetings") {
+                    NavigationLink { recordingPage } label: { SettingsRow(title: "Recording and transcription", icon: "waveform", color: .red) }
+                    NavigationLink { claudePage } label: { SettingsRow(title: "Notes and Claude", icon: "sparkles", color: .indigo) }
+                    NavigationLink { ClaudeUsageView() } label: { SettingsRow(title: "Claude usage", icon: "chart.pie.fill", color: .purple) }
+                    NavigationLink { TagColorsView() } label: { SettingsRow(title: "Tags and colors", icon: "tag.fill", color: .orange) }
                 }
 
-                Section {
-                    TextField(NotesGenerator.defaultModel, text: $model)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                } header: {
-                    Text("Model")
-                } footer: {
-                    Text("Leave blank to use \(NotesGenerator.defaultModel).")
+                Section("Action items") {
+                    NavigationLink { actionItemsPage } label: { SettingsRow(title: "Banner and alerts", icon: "checklist", color: .green) }
                 }
 
-                Section {
-                    Toggle("Show on the meetings page", isOn: $showBanner)
-                    TextField("Your name, like Anthony Perrone", text: $myName)
-                        .textInputAutocapitalization(.words)
-                        .autocorrectionDisabled()
-                    NavigationLink {
-                        BannerPeopleView()
-                    } label: {
-                        LabeledContent("Whose items", value: bannerPeopleSummary)
-                    }
-                    Picker("Due", selection: $bannerDue) {
-                        ForEach(BannerSettings.Due.allCases) { Text($0.title).tag($0.rawValue) }
-                    }
-                } header: {
-                    Text("Action items banner")
-                } footer: {
-                    Text("The card at the top of the meetings page. Choose whose action items it counts (pick as many as you like) and which due dates. Your name lets it find items assigned to you.")
+                Section("Sharing") {
+                    NavigationLink { emailPage } label: { SettingsRow(title: "Email", icon: "envelope.fill", color: .blue) }
+                    NavigationLink { webPage } label: { SettingsRow(title: "Web sync", icon: "globe", color: .teal) }
                 }
 
-                Section {
-                    Toggle("Due date alerts", isOn: Binding(get: { dueAlerts }, set: { on in
-                        if on {
-                            Task {
-                                if await DueAlerts.requestPermission() {
-                                    dueAlerts = true
-                                    store.refreshAlerts()
-                                } else {
-                                    alertsDenied = true
-                                }
-                            }
-                        } else {
-                            dueAlerts = false
-                            store.refreshAlerts()
-                        }
-                    }))
-                    if dueAlerts {
-                        DatePicker("Each morning at", selection: Binding(
-                            get: { Calendar.current.date(byAdding: .minute, value: dueAlertMinutes, to: Calendar.current.startOfDay(for: Date())) ?? Date() },
-                            set: { d in
-                                let c = Calendar.current.dateComponents([.hour, .minute], from: d)
-                                dueAlertMinutes = (c.hour ?? 8) * 60 + (c.minute ?? 0)
-                                store.refreshAlerts()
-                            }), displayedComponents: .hourAndMinute)
-                    }
-                } header: {
-                    Text("Notifications")
-                } footer: {
-                    Text("One alert a day when action items are overdue, due today or due tomorrow. It counts the same people as the banner. Worked out on this phone; nothing is sent anywhere.")
-                }
-                .alert("Notifications are off", isPresented: $alertsDenied) {
-                    Button("OK", role: .cancel) {}
-                } message: {
-                    Text("Turn on notifications for PerroNote in the iPhone Settings app, then try again.")
-                }
-
-                Section {
-                    Toggle("Sync notes to the web", isOn: $webSync)
-                    if webSync {
-                        TextField(WebSync.defaultRepo, text: $webRepo)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        SecureField("GitHub token", text: $webToken)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .onChange(of: webToken) { value in
-                                Keychain.set(value.trimmingCharacters(in: .whitespacesAndNewlines), for: WebSync.tokenKey)
-                            }
-                        Button {
-                            webSyncing = true
-                            Task {
-                                await store.syncNow()
-                                webSyncing = false
-                            }
-                        } label: {
-                            if webSyncing { ProgressView() } else { Label("Sync now", systemImage: "arrow.triangle.2.circlepath") }
-                        }
-                        .disabled(webToken.isEmpty || webSyncing)
-                        if !store.syncStatus.isEmpty {
-                            Text(store.syncStatus)
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                        Link(destination: WebSync.siteURL) {
-                            Label("Open PerroNote on the web", systemImage: "safari")
-                        }
-                    }
-                } header: {
-                    Text("Web sync")
-                } footer: {
-                    Text("Sends each meeting's notes and your action items to a private GitHub repo, so you can read and edit them at ajhockey88.github.io/PerroNote-public. Edits made there come back to the app. Audio and transcripts stay on this phone. The token is kept in the iPhone Keychain.")
-                }
-                .onChange(of: webSync) { on in if on { store.scheduleSync(after: 0.5) } }
-
-                Section {
-                    TextField("Morgan, Kubernetes, Q3 OKRs", text: $vocabulary, axis: .vertical)
-                        .lineLimit(3...8)
-                        .autocorrectionDisabled()
-                } header: {
-                    Text("Custom vocabulary")
-                } footer: {
-                    Text("Names, acronyms and product words that come up in your meetings, one per line or separated by commas. Speech recognition listens for them and the notes use these spellings.")
-                }
-
-                Section {
-                    ForEach($accounts) { $account in
-                        VStack(alignment: .leading, spacing: 6) {
-                            TextField("Name (for example Work)", text: $account.name)
-                                .font(.body.weight(.semibold))
-                            TextField("name@example.com", text: $account.email)
-                                .keyboardType(.emailAddress)
-                                .textContentType(.emailAddress)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .foregroundStyle(.secondary)
-                            if !account.email.isEmpty && !account.isValid {
-                                Text("Enter a full email address.")
-                                    .font(.caption).foregroundStyle(.red)
-                            }
-                        }
-                        .padding(.vertical, 2)
-                    }
-                    .onDelete { accounts.remove(atOffsets: $0) }
-                    Button { accounts.append(OutlookAccount()) } label: {
-                        Label("Add account", systemImage: "plus.circle.fill")
-                    }
-                } header: {
-                    Text("Send to Outlook: who to send to")
-                } footer: {
-                    Text("Send to Outlook lists these by name. Tap a name and the notes are emailed straight away to that address, with the Word document attached.")
-                }
-
-                Section {
-                    TextField("you@gmail.com", text: $senderAddress)
-                        .keyboardType(.emailAddress)
-                        .textContentType(.emailAddress)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    SecureField("Google app password", text: $appPassword)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    Button {
-                        testing = true
-                        let credentials = GmailMailer.Credentials(
-                            address: senderAddress.trimmingCharacters(in: .whitespaces),
-                            appPassword: appPassword.filter { !$0.isWhitespace })
-                        let target = OutlookAccount(name: "Me", email: credentials.address)
-                        Task {
-                            do {
-                                try await GmailMailer.send(
-                                    from: credentials, to: target, subject: "PerroNote test email",
-                                    html: "<p>This is a test from PerroNote. Sending is set up.</p>",
-                                    plain: "This is a test from PerroNote. Sending is set up.")
-                                testResult = "A test email was sent to \(credentials.address)."
-                            } catch {
-                                testResult = error.localizedDescription
-                            }
-                            testing = false
-                        }
-                    } label: {
-                        if testing { ProgressView() } else { Label("Send a test email to myself", systemImage: "paperplane") }
-                    }
-                    .disabled(senderAddress.isEmpty || appPassword.isEmpty || testing)
-                    NavigationLink("How to get a Google app password") { GmailSetupView() }
-                } header: {
-                    Text("Send to Outlook: sent from")
-                } footer: {
-                    Text("Emails go out from this Gmail account. The app password is kept in the iPhone Keychain, and you can delete it any time at myaccount.google.com/apppasswords.")
-                }
-                .alert("Test email", isPresented: Binding(get: { testResult != nil }, set: { if !$0 { testResult = nil } })) {
-                    Button("OK", role: .cancel) {}
-                } message: {
-                    Text(testResult ?? "")
-                }
-
-                Section {
-                    Toggle("Remember voices", isOn: Binding(
-                        get: { people.rememberVoices },
-                        set: { people.rememberVoices = $0 }))
-                    ForEach(people.people) { person in
-                        HStack {
-                            Text(person.name)
-                            Spacer()
-                            if person.voice != nil {
-                                Label("voice saved", systemImage: "waveform")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    .onDelete { offsets in offsets.map { people.people[$0].id }.forEach(people.delete) }
-                    if people.people.contains(where: { $0.voice != nil }) {
-                        Button("Forget all saved voices", role: .destructive) { confirmForget = true }
-                    }
-                } header: {
-                    Text("People and voices")
-                } footer: {
-                    Text("When you say who is who after a meeting, the app can keep a voice print of that person on this phone so it can suggest their name next time. Voice prints never leave the phone. Swipe a person to delete them.")
-                }
-                .confirmationDialog("Forget every saved voice?", isPresented: $confirmForget, titleVisibility: .visible) {
-                    Button("Forget voices", role: .destructive) { people.forgetAllVoices() }
-                    Button("Cancel", role: .cancel) {}
-                }
-
-                Section {
-                    Picker("Speech to text", selection: $engine) {
-                        Text("Best accuracy").tag(0)
-                        Text("Apple's built-in").tag(1)
-                    }
-                } header: {
-                    Text("Transcription")
-                } footer: {
-                    Text("Best accuracy uses a larger speech model that copes better with rooms and several people. It downloads once (about half a gigabyte, use Wi-Fi) and then works offline. If it cannot run, Apple's built-in recognizer is used. Audio never leaves the phone either way.")
-                }
-
-                Section {
-                    Picker("Telling voices apart", selection: $voiceSensitivity) {
-                        Text("Automatic").tag(SpeakerDiarizer.autoSetting)
-                        Text("Fewer voices").tag(0)
-                        Text("Balanced").tag(1)
-                        Text("More voices").tag(2)
-                        Text("Even more").tag(3)
-                    }
-                } header: {
-                    Text("Voice separation")
-                } footer: {
-                    Text("Automatic looks for every voice, then folds tiny fragments back into the person they sound like. If different people end up as one voice, choose More voices. If one person is split into several, choose Fewer voices. Then open the meeting's \u{22EF} menu and tap Re-transcribe and find voices.")
-                }
-
-                Section {
-                    NavigationLink("Note templates") { NoteTemplatesView() }
-                    NavigationLink("Call review") { CallReviewSettingsView() }
-                    NavigationLink("Tags and colors") { TagColorsView() }
-                } footer: {
-                    Text("Daily stand-up notes with a section for each person are picked automatically by tag or start time.")
-                }
-
-                Section {
-                    Text(WidgetStore.groupStatus)
-                        .font(.footnote)
-                        .textSelection(.enabled)
-                    Text(WidgetStore.signingReport())
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                    let widgetLog = WidgetStore.readLog()
-                    Text(widgetLog.isEmpty ? "The widget hasn't reported anything yet." : widgetLog.joined(separator: "\n"))
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                } header: {
-                    Text("Widgets")
-                } footer: {
-                    Text("The Home Screen and Lock Screen widgets read your action items from a folder the app shares with them.")
+                Section("About") {
+                    NavigationLink { widgetsPage } label: { SettingsRow(title: "Widgets", icon: "square.grid.2x2.fill", color: .gray) }
                 }
 
                 Section("Privacy") {
@@ -338,6 +88,351 @@ struct SettingsView: View {
         }
         // Whose items count, or your name, may have changed: redo the due date alerts to match.
         .onDisappear { store.refreshAlerts() }
+    }
+
+    private var recordingPage: some View {
+        Form {
+            Section {
+                Picker("Speech to text", selection: $engine) {
+                    Text("Parakeet Ultra").tag(0)
+                    Text("Parakeet v2").tag(2)
+                    Text("Apple's built-in").tag(1)
+                }
+            } header: {
+                Text("Transcription")
+            } footer: {
+                Text("Parakeet Ultra is the most accurate, especially on long calls and harder audio. Parakeet v2 is the earlier model, kept so you can compare: change this, then open a meeting's \u{22EF} menu and tap Re-transcribe and find voices. Each Parakeet model downloads once (Ultra about 630 MB, v2 about half a gigabyte, use Wi-Fi) and then works offline. If one cannot run, Apple's built-in recognizer is used. Audio never leaves the phone either way.")
+            }
+
+            Section {
+                Picker("Telling voices apart", selection: $voiceSensitivity) {
+                    Text("Automatic").tag(SpeakerDiarizer.autoSetting)
+                    Text("Fewer voices").tag(0)
+                    Text("Balanced").tag(1)
+                    Text("More voices").tag(2)
+                    Text("Even more").tag(3)
+                }
+            } header: {
+                Text("Voice separation")
+            } footer: {
+                Text("Automatic looks for every voice, then folds tiny fragments back into the person they sound like. If different people end up as one voice, choose More voices. If one person is split into several, choose Fewer voices. Then open the meeting's \u{22EF} menu and tap Re-transcribe and find voices.")
+            }
+
+            Section {
+                TextField("Morgan, Kubernetes, Q3 OKRs", text: $vocabulary, axis: .vertical)
+                    .lineLimit(3...8)
+                    .autocorrectionDisabled()
+            } header: {
+                Text("Custom vocabulary")
+            } footer: {
+                Text("Names, acronyms and product words that come up in your meetings, one per line or separated by commas. Speech recognition listens for them and the notes use these spellings.")
+            }
+
+            Section {
+                Toggle("Remember voices", isOn: Binding(
+                    get: { people.rememberVoices },
+                    set: { people.rememberVoices = $0 }))
+                ForEach(people.people) { person in
+                    HStack {
+                        Text(person.name)
+                        Spacer()
+                        if person.voice != nil {
+                            Label("voice saved", systemImage: "waveform")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .onDelete { offsets in offsets.map { people.people[$0].id }.forEach(people.delete) }
+                if people.people.contains(where: { $0.voice != nil }) {
+                    Button("Forget all saved voices", role: .destructive) { confirmForget = true }
+                }
+            } header: {
+                Text("People and voices")
+            } footer: {
+                Text("When you say who is who after a meeting, the app can keep a voice print of that person on this phone so it can suggest their name next time. Voice prints never leave the phone. Swipe a person to delete them.")
+            }
+            .confirmationDialog("Forget every saved voice?", isPresented: $confirmForget, titleVisibility: .visible) {
+                Button("Forget voices", role: .destructive) { people.forgetAllVoices() }
+                Button("Cancel", role: .cancel) {}
+            }
+        }
+        .navigationTitle("Recording and transcription")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var claudePage: some View {
+        Form {
+            Section {
+                SecureField("sk-ant-…", text: $apiKey)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            } header: {
+                Text("Anthropic API key")
+            } footer: {
+                Text("Used to draft notes from the transcript. It is stored in the iPhone Keychain and sent only to api.anthropic.com. Get one at console.anthropic.com.")
+            }
+
+            Section {
+                Picker("Model", selection: $model) {
+                    Text("Default (\(NotesGenerator.defaultModel))").tag("")
+                    ForEach(claudeModels) { Text($0.displayName).tag($0.id) }
+                    if !model.isEmpty, !claudeModels.contains(where: { $0.id == model }) {
+                        Text(model).tag(model)
+                    }
+                }
+                Button {
+                    Task { await refreshModels() }
+                } label: {
+                    HStack {
+                        Text("Refresh models")
+                        Spacer()
+                        if refreshingModels { ProgressView() }
+                    }
+                }
+                .disabled(refreshingModels || apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            } header: {
+                Text("Claude model")
+            } footer: {
+                Text((modelsMessage.map { $0 + " " } ?? "") + "Refresh models asks Anthropic for every model your API key can use, newest first. The list comes from your API account at console.anthropic.com, which is separate from a Claude Pro subscription.")
+            }
+            .task {
+                // First visit after the update: fill the list once so the dropdown isn't empty.
+                if claudeModels.isEmpty, !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    await refreshModels()
+                }
+            }
+
+            Section {
+                NavigationLink("Note templates") { NoteTemplatesView() }
+                NavigationLink("Call review") { CallReviewSettingsView() }
+            } header: {
+                Text("Templates and reviews")
+            } footer: {
+                Text("Daily stand-up notes with a section for each person are picked automatically by tag or start time.")
+            }
+        }
+        .navigationTitle("Notes and Claude")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var actionItemsPage: some View {
+        Form {
+            Section {
+                Toggle("Show on the meetings page", isOn: $showBanner)
+                TextField("Your name, like Anthony Perrone", text: $myName)
+                    .textInputAutocapitalization(.words)
+                    .autocorrectionDisabled()
+                NavigationLink {
+                    BannerPeopleView()
+                } label: {
+                    LabeledContent("Whose items", value: bannerPeopleSummary)
+                }
+                Picker("Due", selection: $bannerDue) {
+                    ForEach(BannerSettings.Due.allCases) { Text($0.title).tag($0.rawValue) }
+                }
+            } header: {
+                Text("Action items banner")
+            } footer: {
+                Text("The card at the top of the meetings page. Choose whose action items it counts (pick as many as you like) and which due dates. Your name lets it find items assigned to you.")
+            }
+
+            Section {
+                Toggle("Due date alerts", isOn: Binding(get: { dueAlerts }, set: { on in
+                    if on {
+                        Task {
+                            if await DueAlerts.requestPermission() {
+                                dueAlerts = true
+                                store.refreshAlerts()
+                            } else {
+                                alertsDenied = true
+                            }
+                        }
+                    } else {
+                        dueAlerts = false
+                        store.refreshAlerts()
+                    }
+                }))
+                if dueAlerts {
+                    DatePicker("Each morning at", selection: Binding(
+                        get: { Calendar.current.date(byAdding: .minute, value: dueAlertMinutes, to: Calendar.current.startOfDay(for: Date())) ?? Date() },
+                        set: { d in
+                            let c = Calendar.current.dateComponents([.hour, .minute], from: d)
+                            dueAlertMinutes = (c.hour ?? 8) * 60 + (c.minute ?? 0)
+                            store.refreshAlerts()
+                        }), displayedComponents: .hourAndMinute)
+                }
+            } header: {
+                Text("Notifications")
+            } footer: {
+                Text("One alert a day when action items are overdue, due today or due tomorrow. It counts the same people as the banner. Worked out on this phone; nothing is sent anywhere.")
+            }
+            .alert("Notifications are off", isPresented: $alertsDenied) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Turn on notifications for PerroNote in the iPhone Settings app, then try again.")
+            }
+        }
+        .navigationTitle("Banner and alerts")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var emailPage: some View {
+        Form {
+            Section {
+                TextField("you@gmail.com", text: $senderAddress)
+                    .keyboardType(.emailAddress)
+                    .textContentType(.emailAddress)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                SecureField("Google app password", text: $appPassword)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button {
+                    testing = true
+                    let credentials = GmailMailer.Credentials(
+                        address: senderAddress.trimmingCharacters(in: .whitespaces),
+                        appPassword: appPassword.filter { !$0.isWhitespace })
+                    let target = OutlookAccount(name: "Me", email: credentials.address)
+                    Task {
+                        do {
+                            try await GmailMailer.send(
+                                from: credentials, to: target, subject: "PerroNote test email",
+                                html: "<p>This is a test from PerroNote. Sending is set up.</p>",
+                                plain: "This is a test from PerroNote. Sending is set up.")
+                            testResult = "A test email was sent to \(credentials.address)."
+                        } catch {
+                            testResult = error.localizedDescription
+                        }
+                        testing = false
+                    }
+                } label: {
+                    if testing { ProgressView() } else { Label("Send a test email to myself", systemImage: "paperplane") }
+                }
+                .disabled(senderAddress.isEmpty || appPassword.isEmpty || testing)
+                NavigationLink("How to get a Google app password") { GmailSetupView() }
+            } header: {
+                Text("Send to Outlook: sent from")
+            } footer: {
+                Text("Emails go out from this Gmail account. The app password is kept in the iPhone Keychain, and you can delete it any time at myaccount.google.com/apppasswords.")
+            }
+            .alert("Test email", isPresented: Binding(get: { testResult != nil }, set: { if !$0 { testResult = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(testResult ?? "")
+            }
+
+            Section {
+                ForEach($accounts) { $account in
+                    VStack(alignment: .leading, spacing: 6) {
+                        TextField("Name (for example Work)", text: $account.name)
+                            .font(.body.weight(.semibold))
+                        TextField("name@example.com", text: $account.email)
+                            .keyboardType(.emailAddress)
+                            .textContentType(.emailAddress)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .foregroundStyle(.secondary)
+                        if !account.email.isEmpty && !account.isValid {
+                            Text("Enter a full email address.")
+                                .font(.caption).foregroundStyle(.red)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                .onDelete { accounts.remove(atOffsets: $0) }
+                Button { accounts.append(OutlookAccount()) } label: {
+                    Label("Add account", systemImage: "plus.circle.fill")
+                }
+            } header: {
+                Text("Send to Outlook: who to send to")
+            } footer: {
+                Text("Send to Outlook lists these by name. Tap a name and the notes are emailed straight away to that address, with the Word document attached.")
+            }
+        }
+        .navigationTitle("Email")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var webPage: some View {
+        Form {
+            Section {
+                Toggle("Sync notes to the web", isOn: $webSync)
+                if webSync {
+                    TextField(WebSync.defaultRepo, text: $webRepo)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    SecureField("GitHub token", text: $webToken)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .onChange(of: webToken) { value in
+                            Keychain.set(value.trimmingCharacters(in: .whitespacesAndNewlines), for: WebSync.tokenKey)
+                        }
+                    Button {
+                        webSyncing = true
+                        Task {
+                            await store.syncNow()
+                            webSyncing = false
+                        }
+                    } label: {
+                        if webSyncing { ProgressView() } else { Label("Sync now", systemImage: "arrow.triangle.2.circlepath") }
+                    }
+                    .disabled(webToken.isEmpty || webSyncing)
+                    if !store.syncStatus.isEmpty {
+                        Text(store.syncStatus)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    Link(destination: WebSync.siteURL) {
+                        Label("Open PerroNote on the web", systemImage: "safari")
+                    }
+                }
+            } header: {
+                Text("Web sync")
+            } footer: {
+                Text("Sends each meeting's notes and your action items to a private GitHub repo, so you can read and edit them at ajhockey88.github.io/PerroNote-public. Edits made there come back to the app. Audio and transcripts stay on this phone. The token is kept in the iPhone Keychain.")
+            }
+            .onChange(of: webSync) { on in if on { store.scheduleSync(after: 0.5) } }
+        }
+        .navigationTitle("Web sync")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var widgetsPage: some View {
+        Form {
+            Section {
+                Text(WidgetStore.groupStatus)
+                    .font(.footnote)
+                    .textSelection(.enabled)
+                Text(WidgetStore.signingReport())
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                let widgetLog = WidgetStore.readLog()
+                Text(widgetLog.isEmpty ? "The widget hasn't reported anything yet." : widgetLog.joined(separator: "\n"))
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            } header: {
+                Text("Widgets")
+            } footer: {
+                Text("The Home Screen and Lock Screen widgets read your action items from a folder the app shares with them.")
+            }
+        }
+        .navigationTitle("Widgets")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+
+    private func refreshModels() async {
+        refreshingModels = true
+        defer { refreshingModels = false }
+        do {
+            let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            claudeModels = try await ClaudeModels.refresh(apiKey: key)
+            modelsMessage = "Found \(claudeModels.count) models."
+        } catch {
+            modelsMessage = error.localizedDescription
+        }
     }
 
     private func save() {
@@ -394,5 +489,24 @@ struct GmailSetupView: View {
             Text(text).font(.subheadline)
         }
         .padding(.vertical, 2)
+    }
+}
+
+/// One row on the main Settings page: a coloured icon tile and a title, like the iPhone Settings app.
+private struct SettingsRow: View {
+    let title: String
+    let icon: String
+    let color: Color
+
+    var body: some View {
+        Label {
+            Text(title)
+        } icon: {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 28, height: 28)
+                .background(color, in: RoundedRectangle(cornerRadius: 7))
+        }
     }
 }
