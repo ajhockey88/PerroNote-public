@@ -7,7 +7,19 @@ enum MeetingExport {
     /// The transcript as plain text: who spoke and when, one turn per paragraph.
     static func transcriptText(for meeting: Meeting) -> String {
         let lines = (meeting.hasVoices ? meeting.lines : meeting.timeline) ?? []
-        let header = "\(meeting.title)\n\(meeting.date.formatted(date: .long, time: .shortened))\n\n"
+        var header = "\(meeting.title)\n\(meeting.date.formatted(date: .long, time: .shortened))\n\n"
+        let summary = (meeting.notes?.summary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        header += "Meeting summary: \(summary.isEmpty ? "No notes yet." : summary)\n\n"
+        var attendees: [String] = []
+        let named = (meeting.notes?.attendees ?? []).isEmpty
+            ? (meeting.attendeeNames ?? []) + (meeting.voices ?? []).compactMap(\.name)
+            : (meeting.notes?.attendees ?? [])
+        for name in named.map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) }) where !name.isEmpty
+            && !attendees.contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
+            attendees.append(name)
+        }
+        header += "Attendees: \(attendees.isEmpty ? "Not recorded" : attendees.joined(separator: ", "))\n\n"
+        header += "Transcript\n\n"
         guard !lines.isEmpty else { return header + (meeting.transcript ?? "") + "\n" }
         let body = lines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.map { line in
             let who = (meeting.hasVoices && line.speaker != nil) ? " \(meeting.label(for: line.speaker)):" : ""
