@@ -25,7 +25,7 @@ struct NoteTemplate: Codable, Identifiable, Hashable {
         This is a daily stand-up call where each person gives their update in turn. Write the notes so that \
         every person who gave an update has their own topic. The topic title is just that person's name (use the \
         real name when the speaker label has one). Under each topic, the points are what they did, what they are doing \
-        next, and anything blocking them, one short point each, and a point about a blocker starts with "Blocker:". \
+        next, and anything blocking them, one point each with sub-points for any detail, and a point about a blocker starts with "Blocker:". \
         Do not leave out anyone who spoke. Action items go to the person who owns them. The summary is one or two \
         sentences on what the team is working on, who is out, and what is blocked. Only list decisions and open \
         questions that were actually stated.

@@ -47,7 +47,12 @@ enum NotesGenerator {
 
     Rules:
     - Use only what is in the transcript. Never invent attendees, decisions, owners or dates.
-    - Summary: 2 to 5 sentences covering purpose, main outcomes and anything urgent.
+    - Length: there is no length limit. Summarize rather than transcribe, but completeness matters more \
+    than brevity: keep every distinct point, number, amount, name, system, date, reason, example and \
+    commitment that was said, however long the meeting is. Never drop a detail or merge away a point just \
+    to keep the notes shorter. A long meeting should produce long, thorough notes.
+    - Summary: covers the purpose, main outcomes and anything urgent. A few sentences for a short \
+    meeting; for a long one, as many sentences or short paragraphs as it takes to cover every main outcome.
     - Speaker labels: some transcripts start each turn with who is speaking, either a real name or \
     "Speaker N". Use real names as the owners of action items and for attributing decisions. Where the \
     label is "Speaker N", do not invent a name; use that label (for example "Speaker 2") as the owner \
@@ -86,10 +91,10 @@ enum NotesGenerator {
     - Sub-bullets: where a point has supporting detail, such as reasons, numbers, examples, \
     names or steps, put each detail in that point\'s "sub_points" (short phrases) instead of \
     making a long point or more top-level points. A point should be one clear statement; a \
-    topic has as many points as it needs and a point has 0 to 4 sub-points. Do not add sub-points that just \
+    topic has as many points as it needs and a point has as many sub-points as its detail needs. Do not add sub-points that just \
     repeat the point.
     - Topics: group the discussion by core discussion point. Each topic has a short title (2 to 6 \
-    words) naming the subject and concise bullets with the key points, even if the subject \
+    words) naming the subject and clear bullets covering every point made, even if the subject \
     came up several times in different parts of the meeting; bring those parts together under one \
     topic. Order topics by importance or first mention. Do not aim for a number of topics or points: \
     let the content decide. Put everything that was discussed under the topic it belongs to, and add a \
@@ -101,7 +106,7 @@ enum NotesGenerator {
     when the transcript makes it clear, otherwise leave it out. Give a due date only if one was \
     stated, as the person said it.
     - Risks and blockers: concerns raised, blockers, dependencies on other people or teams, and \
-    anything said to be at risk of slipping. One short line each, naming who raised it or owns it \
+    anything said to be at risk of slipping. One line each, naming who raised it or owns it \
     when clear. Empty if none came up; do not invent risks.
     - Key dates: every deadline, due date, launch, meeting or other date mentioned, one entry each \
     as "what: when", keeping the date words as said (for example "Beta cut: next Monday"). Empty if \
@@ -230,30 +235,19 @@ enum NotesGenerator {
 
         let body: [String: Any] = [
             "model": model,
-            "max_tokens": 16000,
-            "output_config": ["effort": words > 3500 ? "medium" : "low"],
+            // No practical cap on how long the notes can be: the model's full output allowance.
+            "max_tokens": maxOutputTokens(for: model),
+            "stream": true,
+            "output_config": ["effort": words > 3500 ? "high" : "medium"],
             "system": systemPrompt,
             "tools": [tool],
             "tool_choice": ["type": "auto"],
             "messages": [["role": "user", "content": userMessage]],
         ]
 
-        var request = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 300
-        request.setValue(key, forHTTPHeaderField: "x-api-key")
-        request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-        request.setValue("application/json", forHTTPHeaderField: "content-type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-
-        let (data, response) = try await URLSession.shared.data(for: request)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw NotesError.badResponse
-        }
-        if status != 200 {
-            let message = (json["error"] as? [String: Any])?["message"] as? String
-            throw NotesError.api(message ?? "The AI service returned an error (\(status)).")
+        let json = try await streamMessage(body: body, key: key)
+        if json["stop_reason"] as? String == "max_tokens" {
+            throw NotesError.api("The notes for this meeting ran past the AI's output limit and were cut off. Try Redraft, or pick a model with a larger output limit in Settings.")
         }
         guard let content = json["content"] as? [[String: Any]],
               let input = content.first(where: { $0["type"] as? String == "tool_use" })?["input"] as? [String: Any]
@@ -355,6 +349,103 @@ enum NotesGenerator {
     }
 }
 
+
+extension NotesGenerator {
+    /// The most output a model allows, so long meetings are never cut short.
+    static func maxOutputTokens(for model: String) -> Int {
+        if model.hasPrefix("claude-haiku-4") || model.hasPrefix("claude-sonnet-4-5")
+            || model.hasPrefix("claude-opus-4-5") || model.hasPrefix("claude-3") { return 64000 }
+        return 128000
+    }
+
+    /// Sends a streaming Messages request and rebuilds the final message (content, stop_reason, usage).
+    /// Streaming keeps the connection alive while long notes are written, so big outputs do not time out.
+    static func streamMessage(body: [String: Any], key: String) async throws -> [String: Any] {
+        var request = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 300
+        request.setValue(key, forHTTPHeaderField: "x-api-key")
+        request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.setValue("text/event-stream", forHTTPHeaderField: "accept")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 300
+        config.timeoutIntervalForResource = 60 * 60
+        let session = URLSession(configuration: config)
+        defer { session.finishTasksAndInvalidate() }
+
+        let (bytes, response) = try await session.bytes(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status != 200 {
+            var data = Data()
+            for try await byte in bytes { data.append(byte) }
+            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            let message = (json?["error"] as? [String: Any])?["message"] as? String
+            throw NotesError.api(message ?? "The AI service returned an error (\(status)).")
+        }
+
+        var blocks: [Int: [String: Any]] = [:]
+        var partialJSON: [Int: String] = [:]
+        var texts: [Int: String] = [:]
+        var usage: [String: Any] = [:]
+        var stopReason: String?
+
+        for try await line in bytes.lines {
+            guard line.hasPrefix("data:") else { continue }
+            let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+            guard let data = payload.data(using: .utf8),
+                  let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let type = event["type"] as? String else { continue }
+            let index = (event["index"] as? Int) ?? 0
+            switch type {
+            case "message_start":
+                if let u = (event["message"] as? [String: Any])?["usage"] as? [String: Any] {
+                    usage.merge(u) { _, new in new }
+                }
+            case "content_block_start":
+                blocks[index] = event["content_block"] as? [String: Any] ?? [:]
+            case "content_block_delta":
+                guard let delta = event["delta"] as? [String: Any] else { break }
+                if let piece = delta["partial_json"] as? String { partialJSON[index, default: ""] += piece }
+                if let piece = delta["text"] as? String { texts[index, default: ""] += piece }
+            case "message_delta":
+                if let reason = (event["delta"] as? [String: Any])?["stop_reason"] as? String { stopReason = reason }
+                if let u = event["usage"] as? [String: Any] {
+                    for (k, v) in u where !(v is NSNull) { usage[k] = v }
+                }
+            case "error":
+                let message = (event["error"] as? [String: Any])?["message"] as? String
+                throw NotesError.api(message ?? "The AI service stopped with an error. Try again.")
+            default:
+                break
+            }
+        }
+
+        var content: [[String: Any]] = []
+        for index in blocks.keys.sorted() {
+            var block = blocks[index] ?? [:]
+            if block["type"] as? String == "tool_use" {
+                let raw = partialJSON[index] ?? ""
+                if raw.isEmpty {
+                    if block["input"] == nil { block["input"] = [String: Any]() }
+                } else if let data = raw.data(using: .utf8),
+                          let input = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    block["input"] = input
+                } else {
+                    block["input"] = nil
+                }
+            } else if let text = texts[index] {
+                block["text"] = text
+            }
+            content.append(block)
+        }
+        var message: [String: Any] = ["content": content, "usage": usage]
+        if let stopReason { message["stop_reason"] = stopReason }
+        return message
+    }
+}
 
 /// Small, predictable clean-ups applied to every drafted note.
 enum NotesText {
