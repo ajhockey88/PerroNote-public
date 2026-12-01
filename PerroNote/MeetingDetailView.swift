@@ -345,7 +345,7 @@ struct MeetingDetailView: View {
         }
     }
 
-    /// Sends the notes as they are on screen, edits included, with the Word document attached.
+    /// Sends the notes as they are on screen, edits included, with the Word document and the transcript attached.
     private func send(_ meeting: Meeting, to account: OutlookAccount) {
         guard let notes = store.meeting(id)?.notes else { return }
         let current = store.meeting(id) ?? meeting
@@ -361,7 +361,8 @@ struct MeetingDetailView: View {
         Task {
             do {
                 try await GmailMailer.send(from: credentials, to: account, subject: subject,
-                                           html: html, plain: plain, attachment: attachment)
+                                           html: html, plain: plain,
+                                           attachments: [attachment] + MeetingExport.transcriptAttachment(for: current))
                 withAnimation { toast = "Sent to \(account.name)" }
                 try? await Task.sleep(nanoseconds: 2_500_000_000)
                 withAnimation { toast = nil }
@@ -1047,24 +1048,12 @@ struct TranscriptScreen: View {
         .onDisappear { player.stop() }
     }
 
-    /// The transcript as plain text: who spoke and when, one turn per paragraph.
-    private func transcriptText(_ meeting: Meeting) -> String {
-        let lines = (meeting.hasVoices ? meeting.lines : meeting.timeline) ?? []
-        let header = "\(meeting.title)\n\(meeting.date.formatted(date: .long, time: .shortened))\n\n"
-        guard !lines.isEmpty else { return header + (meeting.transcript ?? "") + "\n" }
-        let body = lines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.map { line in
-            let who = (meeting.hasVoices && line.speaker != nil) ? " \(meeting.label(for: line.speaker)):" : ""
-            return "[\(formatDuration(line.start))]\(who) \(line.text.trimmingCharacters(in: .whitespacesAndNewlines))"
-        }.joined(separator: "\n\n")
-        return header + body + "\n"
-    }
-
     /// Opens the share sheet with the transcript as a text file named after the meeting, so it can be saved to Files.
     private func shareTranscript(_ meeting: Meeting) {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent(exportFileName(meeting.title + " transcript", fallback: "Transcript", ext: "txt"))
         do {
-            try transcriptText(meeting).write(to: url, atomically: true, encoding: .utf8)
+            try MeetingExport.transcriptText(for: meeting).write(to: url, atomically: true, encoding: .utf8)
             share = ShareItems(items: [url])
         } catch {
             shareError = "The transcript could not be prepared for download."

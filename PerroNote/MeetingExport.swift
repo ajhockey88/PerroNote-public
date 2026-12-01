@@ -4,6 +4,29 @@ import Foundation
 /// The HTML sticks to what Outlook (desktop, web and mobile) renders reliably: nested tables,
 /// inline styles, point font sizes, web-safe fonts, and no flexbox, classes or external CSS.
 enum MeetingExport {
+    /// The transcript as plain text: who spoke and when, one turn per paragraph.
+    static func transcriptText(for meeting: Meeting) -> String {
+        let lines = (meeting.hasVoices ? meeting.lines : meeting.timeline) ?? []
+        let header = "\(meeting.title)\n\(meeting.date.formatted(date: .long, time: .shortened))\n\n"
+        guard !lines.isEmpty else { return header + (meeting.transcript ?? "") + "\n" }
+        let body = lines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.map { line in
+            let who = (meeting.hasVoices && line.speaker != nil) ? " \(meeting.label(for: line.speaker)):" : ""
+            return "[\(formatDuration(line.start))]\(who) \(line.text.trimmingCharacters(in: .whitespacesAndNewlines))"
+        }.joined(separator: "\n\n")
+        return header + body + "\n"
+    }
+
+    /// The transcript as a .txt attachment for Send to Outlook, or nothing when the meeting has no transcript.
+    static func transcriptAttachment(for meeting: Meeting) -> [GmailMailer.Attachment] {
+        let hasText = !(meeting.transcript ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !((meeting.hasVoices ? meeting.lines : meeting.timeline) ?? []).isEmpty
+        guard hasText else { return [] }
+        return [GmailMailer.Attachment(
+            name: exportFileName(meeting.title + " transcript", fallback: "Transcript", ext: "txt"),
+            mimeType: "text/plain; charset=UTF-8",
+            data: Data(transcriptText(for: meeting).utf8))]
+    }
+
     static func subject(_ meeting: Meeting) -> String {
         "Meeting notes: \(meeting.title) (\(meeting.date.formatted(date: .abbreviated, time: .omitted)))"
     }

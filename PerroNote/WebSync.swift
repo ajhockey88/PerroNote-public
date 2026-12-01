@@ -310,7 +310,8 @@ enum WebSync {
             do {
                 try await GmailMailer.send(from: credentials, to: account, subject: MeetingExport.subject(meeting),
                                            html: MeetingExport.html(for: meeting, notes: notes),
-                                           plain: MeetingExport.plainText(for: meeting, notes: notes), attachment: attachment)
+                                           plain: MeetingExport.plainText(for: meeting, notes: notes),
+                                           attachments: [attachment] + MeetingExport.transcriptAttachment(for: meeting))
                 try? await remove(path, sha: sha, branch: branch)
             } catch {
                 continue // stays in the outbox and is tried again next round
