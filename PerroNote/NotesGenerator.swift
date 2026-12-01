@@ -52,7 +52,12 @@ enum NotesGenerator {
     commitment that was said, however long the meeting is. Never drop a detail or merge away a point just \
     to keep the notes shorter. A long meeting should produce long, thorough notes.
     - Summary: covers the purpose, main outcomes and anything urgent. A few sentences for a short \
-    meeting; for a long one, as many sentences or short paragraphs as it takes to cover every main outcome.
+    meeting; for a long one, as many sentences or short paragraphs as it takes to cover every main outcome. \
+    Organize it by subject, not by the order things were said: when a subject comes up more than once, \
+    cover it in one place in the summary, bringing together everything said about it.
+    - Repeated subjects: never split one subject across the notes. Each subject gets exactly one topic, \
+    and a decision, action item, risk or question raised more than once is listed once, combining the \
+    details from every time it came up.
     - Speaker labels: some transcripts start each turn with who is speaking, either a real name or \
     "Speaker N". Use real names as the owners of action items and for attributing decisions. Where the \
     label is "Speaker N", do not invent a name; use that label (for example "Speaker 2") as the owner \
