@@ -1,3 +1,4 @@
+import FluidAudio
 import AVFoundation
 import Foundation
 import Speech
@@ -42,16 +43,21 @@ struct TranscriptionResult: Sendable {
 /// is cut into short pieces, because Apple's server recognition stops after about a minute.
 /// Each word keeps its time in the recording so it can be matched to a voice later.
 enum Transcriber {
-    /// 0 = the Parakeet model (best accuracy, one-time download), 1 = Apple's built-in recognizer.
+    /// 0 = Parakeet Ultra (most accurate, one-time download), 2 = Parakeet v2 (the earlier model),
+    /// 1 = Apple's built-in recognizer. 0 meant Parakeet v2 before 1.7 (37), so existing users move to Ultra.
     static let engineKey = "transcription-engine"
 
     static func transcribe(fileURL: URL) async throws -> TranscriptionResult {
-        if UserDefaults.standard.integer(forKey: engineKey) == 0,
-           var better = try? await ParakeetTranscriber.transcribe(fileURL: fileURL),
-           better.words.count >= 5 {
-            let energy = (try? loudness(fileURL)) ?? []
-            better.gaps = findGaps(energy: energy, words: better.words)
-            return better
+        let engine = UserDefaults.standard.integer(forKey: engineKey)
+        // Ultra falls back to v2 if it cannot run; either falls back to Apple's recognizer.
+        let versions: [AsrModelVersion] = engine == 0 ? [.ultra, .v2] : engine == 2 ? [.v2] : []
+        for version in versions {
+            if var better = try? await ParakeetTranscriber.transcribe(fileURL: fileURL, version: version),
+               better.words.count >= 5 {
+                let energy = (try? loudness(fileURL)) ?? []
+                better.gaps = findGaps(energy: energy, words: better.words)
+                return better
+            }
         }
         return try await transcribeWithApple(fileURL: fileURL)
     }

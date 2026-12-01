@@ -273,13 +273,14 @@ struct SettingsView: View {
 
                 Section {
                     Picker("Speech to text", selection: $engine) {
-                        Text("Best accuracy").tag(0)
+                        Text("Parakeet Ultra").tag(0)
+                        Text("Parakeet v2").tag(2)
                         Text("Apple's built-in").tag(1)
                     }
                 } header: {
                     Text("Transcription")
                 } footer: {
-                    Text("Best accuracy uses a larger speech model that copes better with rooms and several people. It downloads once (about half a gigabyte, use Wi-Fi) and then works offline. If it cannot run, Apple's built-in recognizer is used. Audio never leaves the phone either way.")
+                    Text("Parakeet Ultra is the most accurate, especially on long calls and harder audio. Parakeet v2 is the earlier model, kept so you can compare: change this, then open a meeting's \u{22EF} menu and tap Re-transcribe and find voices. Each Parakeet model downloads once (Ultra about 630 MB, v2 about half a gigabyte, use Wi-Fi) and then works offline. If one cannot run, Apple's built-in recognizer is used. Audio never leaves the phone either way.")
                 }
 
                 Section {
