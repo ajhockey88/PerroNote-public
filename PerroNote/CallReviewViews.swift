@@ -660,7 +660,7 @@ struct CallReviewShareView: View {
         sent = false
         Task {
             do {
-                try await GmailMailer.send(from: credentials, to: to, subject: subject, html: html, plain: plain, attachment: attachment)
+                try await GmailMailer.send(from: credentials, to: to, subject: subject, html: html, plain: plain, attachments: [attachment])
                 sent = true
             } catch {
                 self.error = error.localizedDescription

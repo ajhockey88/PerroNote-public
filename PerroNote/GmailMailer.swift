@@ -46,12 +46,12 @@ enum GmailMailer {
     }
 
     static func send(from credentials: Credentials, to recipient: OutlookAccount, subject: String,
-                     html: String, plain: String, attachment: Attachment?) async throws {
+                     html: String, plain: String, attachments: [Attachment] = []) async throws {
         guard !credentials.address.isEmpty, !credentials.appPassword.isEmpty else {
             throw MailError.rejected("Add your Gmail address and app password in Settings first.")
         }
         let message = MIME.build(from: credentials.address, to: recipient, subject: subject,
-                                 html: html, plain: plain, attachment: attachment)
+                                 html: html, plain: plain, attachments: attachments)
 
         let smtp = SMTPConnection(host: "smtp.gmail.com", port: 465)
         defer { smtp.close() }
@@ -93,7 +93,7 @@ enum GmailMailer {
 
 private enum MIME {
     static func build(from: String, to: OutlookAccount, subject: String, html: String, plain: String,
-                      attachment: GmailMailer.Attachment?) -> String {
+                      attachments: [GmailMailer.Attachment]) -> String {
         let id = UUID().uuidString
         let outer = "perronote-mixed-" + id
         let inner = "perronote-alt-" + id
@@ -126,7 +126,7 @@ private enum MIME {
             wrapped(Data(html.utf8)),
             "--\(inner)--",
         ]
-        if let attachment {
+        for attachment in attachments {
             let ascii = String(attachment.name.unicodeScalars.map { $0.isASCII && $0 != "\"" && $0 != "\\" ? Character($0) : "_" })
             let pct = attachment.name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ascii
             lines += [

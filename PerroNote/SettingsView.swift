@@ -220,7 +220,7 @@ struct SettingsView: View {
                                 try await GmailMailer.send(
                                     from: credentials, to: target, subject: "PerroNote test email",
                                     html: "<p>This is a test from PerroNote. Sending is set up.</p>",
-                                    plain: "This is a test from PerroNote. Sending is set up.", attachment: nil)
+                                    plain: "This is a test from PerroNote. Sending is set up.")
                                 testResult = "A test email was sent to \(credentials.address)."
                             } catch {
                                 testResult = error.localizedDescription
