@@ -14,6 +14,9 @@ struct SettingsView: View {
     @State private var testResult: String?
     @State private var apiKey = Keychain.get(NotesGenerator.apiKeyName) ?? ""
     @State private var model = UserDefaults.standard.string(forKey: NotesGenerator.modelDefaultsKey) ?? ""
+    @State private var claudeModels = ClaudeModels.cached
+    @State private var refreshingModels = false
+    @State private var modelsMessage: String?
     @State private var accounts = OutlookSettings.accounts
     @AppStorage(Vocabulary.key) private var vocabulary = ""
     @AppStorage(BannerSettings.showKey) private var showBanner = true
@@ -60,13 +63,33 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    TextField(NotesGenerator.defaultModel, text: $model)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+                    Picker("Model", selection: $model) {
+                        Text("Default (\(NotesGenerator.defaultModel))").tag("")
+                        ForEach(claudeModels) { Text($0.displayName).tag($0.id) }
+                        if !model.isEmpty, !claudeModels.contains(where: { $0.id == model }) {
+                            Text(model).tag(model)
+                        }
+                    }
+                    Button {
+                        Task { await refreshModels() }
+                    } label: {
+                        HStack {
+                            Text("Refresh models")
+                            Spacer()
+                            if refreshingModels { ProgressView() }
+                        }
+                    }
+                    .disabled(refreshingModels || apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 } header: {
-                    Text("Model")
+                    Text("Claude model")
                 } footer: {
-                    Text("Leave blank to use \(NotesGenerator.defaultModel).")
+                    Text((modelsMessage.map { $0 + " " } ?? "") + "Refresh models asks Anthropic for every model your API key can use, newest first. The list comes from your API account at console.anthropic.com, which is separate from a Claude Pro subscription.")
+                }
+                .task {
+                    // First visit after the update: fill the list once so the dropdown isn't empty.
+                    if claudeModels.isEmpty, !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        await refreshModels()
+                    }
                 }
 
                 Section {
@@ -339,6 +362,18 @@ struct SettingsView: View {
         }
         // Whose items count, or your name, may have changed: redo the due date alerts to match.
         .onDisappear { store.refreshAlerts() }
+    }
+
+    private func refreshModels() async {
+        refreshingModels = true
+        defer { refreshingModels = false }
+        do {
+            let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            claudeModels = try await ClaudeModels.refresh(apiKey: key)
+            modelsMessage = "Found \(claudeModels.count) models."
+        } catch {
+            modelsMessage = error.localizedDescription
+        }
     }
 
     private func save() {
