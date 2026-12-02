@@ -414,6 +414,8 @@ enum Vocabulary {
         var text: String
         /// Ways speech recognition tends to write it ("in tune" for Intune).
         var aliases: [String] = []
+        /// True for names picked up from people and tags rather than typed in the list. Not saved.
+        var auto: Bool? = nil
     }
 
     static var words: [Word] {
@@ -436,8 +438,12 @@ enum Vocabulary {
     /// The words you typed, for hints to Apple's recognizer and to Claude.
     static var terms: [String] { words.map(\.text) }
 
-    static var usesNames: Bool { UserDefaults.standard.object(forKey: useNamesKey) as? Bool ?? true }
-    static var usesTags: Bool { UserDefaults.standard.object(forKey: useTagsKey) as? Bool ?? true }
+    /// Off unless turned on: from 1.7 (43), after automatic names were swapped in for ordinary words.
+    static var usesNames: Bool { UserDefaults.standard.bool(forKey: useNamesKey43) }
+    static var usesTags: Bool { UserDefaults.standard.bool(forKey: useTagsKey43) }
+    /// New keys, so the switches start off again for everyone who had the earlier defaults (on).
+    static let useNamesKey43 = "vocabulary-use-names-2"
+    static let useTagsKey43 = "vocabulary-use-tags-2"
     static var claudeFixes: Bool { UserDefaults.standard.bool(forKey: claudeFixesKey) }
 
     /// Adds a word, or a spelling it is heard as to a word already in the list.

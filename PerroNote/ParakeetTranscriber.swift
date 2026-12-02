@@ -43,12 +43,23 @@ enum WordListener {
     private static let margin = 0.5
 
     static func apply(_ vocabulary: [Vocabulary.Word], fileURL: URL, tokens: [TokenTiming]) async -> [TimedWord]? {
+        // Names picked up automatically must clear a higher bar than words you typed yourself.
         let terms = vocabulary.map {
-            CustomVocabularyTerm(text: $0.text, aliases: $0.aliases.isEmpty ? nil : $0.aliases)
+            CustomVocabularyTerm(text: $0.text, aliases: $0.aliases.isEmpty ? nil : $0.aliases,
+                                 minSimilarity: $0.auto == true ? 0.75 : nil)
         }
+        // FluidAudio's settings for lists with short words (names like Dan or Emily): short terms need real
+        // acoustic evidence instead of winning on the boost alone, and the acoustic "rescue" pass, which
+        // turned "email" into "Emily" and "any" into "Anthony", is off.
+        let strict = VocabularyRescorer.Config(
+            shortTermCbwTaperPivot: 5,
+            shortTermCbwTaperExponent: 2.0,
+            spotterRescueMinSimilarity: 0.30,
+            spotterRescueMultiWordMinSimilarity: 0.50,
+            spotterRescueEnabled: false)
         guard let ctc = try? await CtcModels.downloadAndLoad(),
               let session = try? await VocabularyBoostingSession(
-                  vocabulary: CustomVocabularyContext(terms: terms), ctcModels: ctc),
+                  vocabulary: CustomVocabularyContext(terms: terms), ctcModels: ctc, config: strict),
               let file = try? AVAudioFile(forReading: fileURL) else { return nil }
         let rate = file.processingFormat.sampleRate
         let converter = AudioConverter()

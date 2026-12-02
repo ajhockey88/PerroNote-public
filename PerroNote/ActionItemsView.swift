@@ -36,7 +36,7 @@ struct ActionItemsView: View {
     }
 
     private func ownedByPick(_ item: ActionItem) -> Bool {
-        person.map { p in actionOwners(item).contains { isEveryoneOwner($0) || $0.caseInsensitiveCompare(p) == .orderedSame } } ?? true
+        person.map { p in BannerSettings.owns(item, person: p) } ?? true
     }
 
     /// Items you added yourself that fit the filters. They have no meeting or tags, so a tag filter hides them.
@@ -62,7 +62,7 @@ struct ActionItemsView: View {
             let items = (meeting.notes?.actionItems ?? []).filter { item in
                 (showDone ? !(archived && item.done) && !ArchiveSettings.hidesDone(item, meetingDate: meeting.date, cutoff: doneCutoff)
                           : !item.done)
-                    && (person.map { p in actionOwners(item).contains { isEveryoneOwner($0) || $0.caseInsensitiveCompare(p) == .orderedSame } } ?? true)
+                    && (person.map { p in BannerSettings.owns(item, person: p) } ?? true)
             }
             return items.isEmpty ? nil : (meeting, store.tagsFirst(items))
         }

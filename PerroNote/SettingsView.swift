@@ -23,8 +23,8 @@ struct SettingsView: View {
     @State private var accounts = OutlookSettings.accounts
     @State private var vocabWords = Vocabulary.words
     @State private var editingWord: Vocabulary.Word?
-    @AppStorage(Vocabulary.useNamesKey) private var vocabNames = true
-    @AppStorage(Vocabulary.useTagsKey) private var vocabTags = true
+    @AppStorage(Vocabulary.useNamesKey43) private var vocabNames = false
+    @AppStorage(Vocabulary.useTagsKey43) private var vocabTags = false
     @AppStorage(Vocabulary.claudeFixesKey) private var claudeFixes = false
     @AppStorage(BannerSettings.showKey) private var showBanner = true
     @AppStorage(BannerSettings.dueKey) private var bannerDue = BannerSettings.Due.all.rawValue
@@ -32,6 +32,7 @@ struct SettingsView: View {
     @AppStorage(BannerSettings.myNameKey) private var myName = ""
     @AppStorage(DueAlerts.enabledKey) private var dueAlerts = false
     @AppStorage(DueAlerts.timeKey) private var dueAlertMinutes = 8 * 60
+    @State private var alertTimes = DueAlerts.times
     @EnvironmentObject private var store: MeetingStore
     @State private var alertsDenied = false
     @AppStorage(WebSync.enabledKey) private var webSync = false
@@ -129,8 +130,8 @@ struct SettingsView: View {
             Section {
                 Toggle(isOn: $vocabNames) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Use attendee and speaker names")
-                        Text("\(store.listeningNameCount) names from meetings and saved voices")
+                        Text("Use saved people's names")
+                        Text("\(store.listeningNameCount) full names from People. Short names are left out.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -168,7 +169,7 @@ struct SettingsView: View {
             } header: {
                 Text("Words to listen for")
             } footer: {
-                Text("Names, products and jargon that come up in your meetings. With Parakeet, a small extra model listens for them on the phone (it downloads once) and fixes them where they were heard as something that sounds alike. Claude uses these spellings too. Works best with up to about 100 words. Swipe to delete.")
+                Text("Names, products and jargon that come up in your meetings. With Parakeet, a small extra model listens for them on the phone (it downloads once) and fixes them where they were heard as something that sounds alike. Claude uses these spellings too. Add full, distinctive names and terms: short everyday-sounding words can be swapped in by mistake. Works best with up to about 100 words. Swipe to delete.")
             }
 
             Section {
@@ -363,18 +364,36 @@ struct SettingsView: View {
                     }
                 }))
                 if dueAlerts {
-                    DatePicker("Each morning at", selection: Binding(
-                        get: { Calendar.current.date(byAdding: .minute, value: dueAlertMinutes, to: Calendar.current.startOfDay(for: Date())) ?? Date() },
-                        set: { d in
-                            let c = Calendar.current.dateComponents([.hour, .minute], from: d)
-                            dueAlertMinutes = (c.hour ?? 8) * 60 + (c.minute ?? 0)
-                            store.refreshAlerts()
-                        }), displayedComponents: .hourAndMinute)
+                    ForEach(Array(alertTimes.enumerated()), id: \.offset) { index, minutes in
+                        DatePicker(alertTimes.count == 1 ? "Every day at" : "Alert \(index + 1)", selection: Binding(
+                            get: { Calendar.current.date(byAdding: .minute, value: minutes, to: Calendar.current.startOfDay(for: Date())) ?? Date() },
+                            set: { d in
+                                let c = Calendar.current.dateComponents([.hour, .minute], from: d)
+                                var list = alertTimes
+                                list[index] = (c.hour ?? 8) * 60 + (c.minute ?? 0)
+                                saveAlertTimes(list, resort: false)
+                            }), displayedComponents: .hourAndMinute)
+                    }
+                    .onDelete { offsets in
+                        var list = alertTimes
+                        list.remove(atOffsets: offsets)
+                        if list.isEmpty { list = [8 * 60] }
+                        saveAlertTimes(list, resort: true)
+                    }
+                    if alertTimes.count < DueAlerts.maxTimes {
+                        Button {
+                            // An hour after the last one, or 8 AM.
+                            let next = min((alertTimes.max() ?? 7 * 60) + 60, 23 * 60 + 59)
+                            saveAlertTimes(alertTimes + [next], resort: true)
+                        } label: {
+                            Label("Add another time", systemImage: "plus")
+                        }
+                    }
                 }
             } header: {
                 Text("Notifications")
             } footer: {
-                Text("One alert a day when action items are overdue, due today or due tomorrow. It counts the same people as the banner. Worked out on this phone; nothing is sent anywhere.")
+                Text("An alert at each time you set when action items are overdue, due today or due tomorrow. Add up to \(DueAlerts.maxTimes) times a day, and swipe a time to remove it. It counts the same people as the banner. Worked out on this phone; nothing is sent anywhere.")
             }
             .alert("Notifications are off", isPresented: $alertsDenied) {
                 Button("OK", role: .cancel) {}
@@ -384,6 +403,13 @@ struct SettingsView: View {
         }
         .navigationTitle("Banner and alerts")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// Saves the alert times and reschedules. Sorting waits for add and delete, so a time being edited doesn't jump around.
+    private func saveAlertTimes(_ list: [Int], resort: Bool) {
+        DueAlerts.times = list
+        alertTimes = resort ? DueAlerts.times : list
+        store.refreshAlerts()
     }
 
     private var emailPage: some View {

@@ -563,32 +563,25 @@ final class MeetingStore: ObservableObject {
     func listeningWords() -> [Vocabulary.Word] {
         var seen = Set<String>()
         var out: [Vocabulary.Word] = []
-        func add(_ word: Vocabulary.Word) {
+        func add(_ word: Vocabulary.Word, auto: Bool) {
             let text = word.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard text.count >= 3, !MeetingNotes.isSpeakerLabel(text), seen.insert(text.lowercased()).inserted else { return }
-            out.append(Vocabulary.Word(text: text, aliases: word.aliases))
+            // Picked-up names must be long enough not to sound like everyday words.
+            guard text.count >= (auto ? 5 : 3), !MeetingNotes.isSpeakerLabel(text),
+                  seen.insert(text.lowercased()).inserted else { return }
+            out.append(Vocabulary.Word(text: text, aliases: auto ? [] : word.aliases, auto: auto ? true : nil))
         }
-        Vocabulary.words.forEach(add)
+        Vocabulary.words.forEach { add($0, auto: false) }
+        // Only saved people's full names, never their aliases (those are often earlier wrong guesses).
         if Vocabulary.usesNames {
-            for person in people?.people ?? [] { add(Vocabulary.Word(text: person.name, aliases: person.aliases ?? [])) }
-            for m in meetings.prefix(200) {
-                for name in m.attendeeNames ?? [] { add(Vocabulary.Word(text: name)) }
-                for v in m.voices ?? [] { if let n = v.name { add(Vocabulary.Word(text: n)) } }
-            }
+            for person in people?.people ?? [] { add(Vocabulary.Word(text: person.name), auto: true) }
         }
-        if Vocabulary.usesTags { allTags.forEach { add(Vocabulary.Word(text: $0)) } }
-        return Array(out.prefix(200))
+        if Vocabulary.usesTags { allTags.forEach { add(Vocabulary.Word(text: $0), auto: true) } }
+        return Array(out.prefix(100))
     }
 
     /// How many names the word list picks up from people and meetings, for Settings.
     var listeningNameCount: Int {
-        var seen = Set<String>()
-        for person in people?.people ?? [] { seen.insert(person.name.lowercased()) }
-        for m in meetings.prefix(200) {
-            for name in m.attendeeNames ?? [] { seen.insert(name.lowercased()) }
-            for v in m.voices ?? [] { if let n = v.name { seen.insert(n.lowercased()) } }
-        }
-        return seen.filter { $0.count >= 3 }.count
+        Set((people?.people ?? []).map { $0.name.lowercased() }.filter { $0.count >= 5 }).count
     }
 
     /// Swaps a word or phrase in a meeting's transcript, everywhere or in one line, and remembers it for undo.
@@ -655,6 +648,8 @@ final class MeetingStore: ObservableObject {
                              people: PeopleStore) async {
         ensureLoaded(id)
         let oldLabels = Dictionary(uniqueKeysWithValues: (meeting(id)?.voices ?? []).map { ($0.id, $0.shownLabel) })
+        // Names you had confirmed before, as opposed to guesses: only those become another name for the person.
+        let oldConfirmed = Set((meeting(id)?.voices ?? []).compactMap(\.name).map { $0.lowercased() })
         let previousNames = meeting(id)?.attendeeNames ?? meeting(id)?.notes?.attendees ?? []
         update(id) { m in
             m.attendeeNames = attendeeNames
@@ -686,7 +681,9 @@ final class MeetingStore: ObservableObject {
         for voice in m.voices ?? [] {
             if let old = oldLabels[voice.id], old != voice.label { renames[old] = voice.label }
         }
-        for (old, new) in renames where !MeetingNotes.isSpeakerLabel(old) { people.addAlias(old, to: new) }
+        for (old, new) in renames where !MeetingNotes.isSpeakerLabel(old) && oldConfirmed.contains(old.lowercased()) {
+            people.addAlias(old, to: new)
+        }
         // An attendee edited in the list: pair removed and added names so the old one is replaced, not kept beside the new one.
         func isIn(_ list: [String], _ name: String) -> Bool { list.contains { $0.caseInsensitiveCompare(name) == .orderedSame } }
         let removedNames = previousNames.filter { !isIn(attendeeNames, $0) && !MeetingNotes.isSpeakerLabel($0) }
