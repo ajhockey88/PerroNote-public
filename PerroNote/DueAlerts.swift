@@ -12,6 +12,21 @@ enum DueAlerts {
 
     static var enabled: Bool { UserDefaults.standard.bool(forKey: enabledKey) }
     static var minutes: Int { UserDefaults.standard.object(forKey: timeKey) as? Int ?? 8 * 60 }
+    /// Every alert time of the day, in minutes after midnight, earliest first (from 1.7 (43)).
+    static let timesKey = "due-alerts-times"
+    static let maxTimes = 8
+
+    static var times: [Int] {
+        get {
+            let raw = UserDefaults.standard.string(forKey: timesKey) ?? ""
+            let list = raw.split(separator: ",").compactMap { Int($0) }.filter { (0..<1440).contains($0) }
+            return list.isEmpty ? [minutes] : Array(Set(list)).sorted()
+        }
+        set {
+            let list = Array(Set(newValue)).sorted().prefix(maxTimes)
+            UserDefaults.standard.set(list.map(String.init).joined(separator: ","), forKey: timesKey)
+        }
+    }
 
     /// Asks for permission to notify. Returns false if you said no.
     static func requestPermission() async -> Bool {
@@ -32,7 +47,9 @@ enum DueAlerts {
 
             let cal = Calendar.current
             let today = cal.startOfDay(for: Date())
+            let alertTimes = times
             for offset in 0..<daysAhead {
+              for (slot, minutes) in alertTimes.enumerated() {
                 guard let day = cal.date(byAdding: .day, value: offset, to: today),
                       let tomorrow = cal.date(byAdding: .day, value: 1, to: day),
                       let fire = cal.date(byAdding: .minute, value: minutes, to: day),
@@ -55,10 +72,11 @@ enum DueAlerts {
                 content.userInfo = ["open": "action-items"]
 
                 let parts = cal.dateComponents([.year, .month, .day, .hour, .minute], from: fire)
-                let request = UNNotificationRequest(identifier: idPrefix + String(offset),
+                let request = UNNotificationRequest(identifier: idPrefix + "\(offset)-\(slot)",
                                                     content: content,
                                                     trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: false))
                 center.add(request)
+              }
             }
         }
     }
