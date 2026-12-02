@@ -62,7 +62,7 @@ enum BannerSettings {
 
     /// The items the banner counts. Tapping the banner shows exactly these on the Action items page.
     /// Meetings archived without keeping their items are left out, as they are on that page.
-    static func items(in store: MeetingStore) -> [ActionItem] {
+    @MainActor static func items(in store: MeetingStore) -> [ActionItem] {
         let defaults = UserDefaults.standard
         let people = people(from: defaults.string(forKey: peopleKey) ?? "")
         let myName = defaults.string(forKey: myNameKey) ?? ""
