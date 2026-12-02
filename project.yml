@@ -22,7 +22,7 @@ targets:
       properties:
         CFBundleDisplayName: PerroNote
         CFBundleShortVersionString: "1.7"
-        CFBundleVersion: "39"
+        CFBundleVersion: "40"
         UILaunchScreen: {}
         UIBackgroundModes:
           - audio
@@ -60,7 +60,7 @@ targets:
       properties:
         CFBundleDisplayName: PerroNote Recording
         CFBundleShortVersionString: "1.7"
-        CFBundleVersion: "39"
+        CFBundleVersion: "40"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
         UIAppFonts:

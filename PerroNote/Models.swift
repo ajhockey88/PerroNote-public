@@ -42,6 +42,15 @@ struct DiscussionTopic: Codable, Identifiable, Hashable {
 }
 
 /// What one request to Claude used, as reported by Anthropic with the response.
+/// One Claude request in the usage history, with the meeting it was for as it was when last seen.
+struct UsageLogEntry: Codable, Identifiable, Hashable {
+    var usage: TokenUsage
+    var meetingID: UUID
+    var meetingTitle: String
+    var tags: [String]?
+    var id: UUID { usage.id }
+}
+
 struct TokenUsage: Codable, Identifiable, Hashable {
     enum Kind: String, Codable { case draft, redraft, question, review, names }
     var id = UUID()
