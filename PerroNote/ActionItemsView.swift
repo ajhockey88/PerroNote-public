@@ -3,6 +3,8 @@ import SwiftUI
 /// Every action item from every meeting in one place. Tick one here, and it is ticked in the meeting too.
 /// It sits to the left of the meetings list; `onBack` slides back to the meetings.
 struct ActionItemsView: View {
+    /// True when opened from the banner: shows exactly the items the banner counts until cleared.
+    @Binding var fromBanner: Bool
     var onBack: () -> Void
     @EnvironmentObject private var store: MeetingStore
     @State private var showDone = false
@@ -23,7 +25,10 @@ struct ActionItemsView: View {
     @State private var adding = false
     @State private var editing: UUID?
 
-    private var filtering: Bool { person != nil || dateFilter != .all || tagFilter != nil }
+    private var filtering: Bool { fromBanner || person != nil || dateFilter != .all || tagFilter != nil }
+
+    /// The banner's items by id, while the page shows them.
+    private var bannerIDs: Set<UUID>? { fromBanner ? Set(BannerSettings.items(in: store).map(\.id)) : nil }
 
     /// Everyone who owns at least one action item, A to Z.
     private var people: [String] {
@@ -41,6 +46,9 @@ struct ActionItemsView: View {
 
     /// Items you added yourself that fit the filters. They have no meeting or tags, so a tag filter hides them.
     private var loose: [ActionItem] {
+        if let ids = bannerIDs {
+            return store.tagsFirst(store.looseItems.filter { ids.contains($0.id) && (showDone || !$0.done) })
+        }
         guard tagFilter == nil else { return [] }
         return store.tagsFirst(store.looseItems.filter { item in
             (showDone ? !ArchiveSettings.hidesDone(item, meetingDate: nil) : !item.done)
@@ -52,6 +60,12 @@ struct ActionItemsView: View {
         let archiveCutoff = ArchiveSettings.cutoff
         let keepOpen = ArchiveSettings.keepOpenItems
         let doneCutoff = ArchiveSettings.doneCutoff
+        if let ids = bannerIDs {
+            return store.meetings.compactMap { meeting in
+                let items = (meeting.notes?.actionItems ?? []).filter { ids.contains($0.id) && (showDone || !$0.done) }
+                return items.isEmpty ? nil : (meeting, store.tagsFirst(items))
+            }
+        }
         return store.meetings.compactMap { meeting in
             guard dateFilter.contains(meeting.date),
                   tagFilter.map({ t in (meeting.tags ?? []).contains { $0.caseInsensitiveCompare(t) == .orderedSame } }) ?? true
@@ -203,22 +217,33 @@ struct ActionItemsView: View {
 
     private var filterChips: some View {
         HStack(spacing: 6) {
+            if fromBanner {
+                Button { fromBanner = false } label: {
+                    HStack(spacing: 5) {
+                        chipLabel(BannerSettings.scopeTitle, icon: "rectangle.stack")
+                        Image(systemName: "xmark.circle.fill").font(.footnote).foregroundStyle(.white.opacity(0.85))
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(Color.accentColor, in: Capsule())
+                }
+                .accessibilityLabel("\(BannerSettings.scopeTitle). Tap to show everything.")
+            }
             Menu {
-                Button { person = nil } label: {
+                Button { person = nil; fromBanner = false } label: {
                     Label { Text("Everyone").bold() } icon: {
                         Image(systemName: person == nil ? "checkmark" : "person.3.fill")
                     }
                 }
                 if !people.isEmpty { Divider() }
                 ForEach(people, id: \.self) { name in
-                    Button { person = name } label: { pickLabel(name, on: person == name) }
+                    Button { person = name; fromBanner = false } label: { pickLabel(name, on: person == name) }
                 }
             } label: {
                 chip(person ?? "Everyone", icon: "person", on: person != nil)
             }
             Menu {
                 ForEach([DateFilter.all, .today, .yesterday, .thisWeek, .lastWeek, .thisMonth], id: \.title) { option in
-                    Button { dateFilter = option } label: { pickLabel(option.title, on: dateFilter == option) }
+                    Button { dateFilter = option; fromBanner = false } label: { pickLabel(option.title, on: dateFilter == option) }
                 }
                 Divider()
                 Button { pickingDay = true } label: { Label("Pick a day\u{2026}", systemImage: "calendar") }
@@ -228,17 +253,17 @@ struct ActionItemsView: View {
             let tags = store.allTags
             if !tags.isEmpty {
                 Menu {
-                    Button { tagFilter = nil } label: { pickLabel("All tags", on: tagFilter == nil) }
+                    Button { tagFilter = nil; fromBanner = false } label: { pickLabel("All tags", on: tagFilter == nil) }
                     Divider()
                     ForEach(tags, id: \.self) { tag in
-                        Button { tagFilter = tag } label: { pickLabel(tag, on: tagFilter == tag) }
+                        Button { tagFilter = tag; fromBanner = false } label: { pickLabel(tag, on: tagFilter == tag) }
                     }
                 } label: {
                     chip(tagFilter ?? "Tag", icon: "tag", on: tagFilter != nil)
                 }
             }
             if filtering {
-                Button("Clear") { person = nil; dateFilter = .all; tagFilter = nil }
+                Button("Clear") { person = nil; dateFilter = .all; tagFilter = nil; fromBanner = false }
                     .font(.footnote.weight(.semibold))
             }
         }
@@ -249,6 +274,13 @@ struct ActionItemsView: View {
 
     @ViewBuilder private func pickLabel(_ title: String, on: Bool) -> some View {
         if on { Label(title, systemImage: "checkmark") } else { Text(title) }
+    }
+
+    private func chipLabel(_ title: String, icon: String) -> some View {
+        Label(title, systemImage: icon)
+            .font(.footnote.weight(.semibold))
+            .lineLimit(1)
+            .foregroundStyle(Color.white)
     }
 
     private func chip(_ title: String, icon: String, on: Bool) -> some View {
@@ -272,7 +304,7 @@ struct ActionItemsView: View {
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { pickingDay = false } }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Show") { dateFilter = .day(pickedDay); pickingDay = false }
+                        Button("Show") { dateFilter = .day(pickedDay); fromBanner = false; pickingDay = false }
                     }
                 }
         }

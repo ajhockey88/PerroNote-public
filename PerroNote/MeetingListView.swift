@@ -12,6 +12,8 @@ struct MeetingListView: View {
     @State private var filter: DateFilter = .all
     @FocusState private var searchFocused: Bool
     @State private var showingActions = false
+    /// Set when the banner opens the Action items page, so it shows the banner's items.
+    @State private var actionsFromBanner = false
     @State private var askingAll = false
     @State private var importing = false
     @State private var importBusy = false
@@ -77,7 +79,7 @@ struct MeetingListView: View {
         NavigationStack(path: $path) {
             GeometryReader { geo in
                 HStack(spacing: 0) {
-                    ActionItemsView { showPage(actions: false) }
+                    ActionItemsView(fromBanner: $actionsFromBanner) { showPage(actions: false) }
                         .frame(width: geo.size.width)
                         .allowsHitTesting(showingActions)
                         .accessibilityHidden(!showingActions)
@@ -150,6 +152,8 @@ struct MeetingListView: View {
     private func showPage(actions: Bool) {
         searchFocused = false
         withAnimation(Self.pageSpring) { showingActions = actions }
+        // Back on the meetings, the banner filter ends; swiping over later shows everything.
+        if !actions { actionsFromBanner = false }
     }
 
     private static let pageSpring = Animation.spring(response: 0.35, dampingFraction: 0.9)
@@ -191,7 +195,7 @@ struct MeetingListView: View {
         return VStack(spacing: 0) {
             if paper { paperHeader } else { header }
             if showBanner && ActionBanner.hasItems(store) {
-                ActionBanner { showPage(actions: true) }
+                ActionBanner { actionsFromBanner = true; showPage(actions: true) }
                     .padding(.leading, paper ? Paper.textX - 8 : 16)
                     .padding(.trailing, 16)
                     .padding(.bottom, paper ? 12 : 10)

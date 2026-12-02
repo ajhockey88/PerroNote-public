@@ -60,6 +60,43 @@ enum BannerSettings {
         }
     }
 
+    /// The items the banner counts. Tapping the banner shows exactly these on the Action items page.
+    /// Meetings archived without keeping their items are left out, as they are on that page.
+    @MainActor static func items(in store: MeetingStore) -> [ActionItem] {
+        let defaults = UserDefaults.standard
+        let people = people(from: defaults.string(forKey: peopleKey) ?? "")
+        let myName = defaults.string(forKey: myNameKey) ?? ""
+        let due = Due(rawValue: defaults.integer(forKey: dueKey)) ?? .all
+        let cutoff = ArchiveSettings.cutoff
+        let keepOpen = ArchiveSettings.keepOpenItems
+        let meetingItems = store.meetings.flatMap { m in
+            keepOpen || !ArchiveSettings.isArchived(m, cutoff: cutoff) ? (m.notes?.actionItems ?? []) : []
+        }
+        return (meetingItems + store.looseItems).filter { item in
+            !item.task.isEmpty && matches(item, people: people, myName: myName) && matches(item, due: due)
+        }
+    }
+
+    /// A short name for what the banner counts, for the chip on the Action items page.
+    static var scopeTitle: String {
+        let defaults = UserDefaults.standard
+        let people = people(from: defaults.string(forKey: peopleKey) ?? "")
+        let due = Due(rawValue: defaults.integer(forKey: dueKey)) ?? .all
+        var who: String
+        switch people.count {
+        case 0: who = "Everyone"
+        case 1: who = people[0] == me ? "You" : people[0]
+        default: who = people.contains(me) ? "You and \(people.count - 1) more" : "\(people.count) people"
+        }
+        switch due {
+        case .all: break
+        case .thisWeek: who += ", due this week"
+        case .today: who += ", due today"
+        case .overdue: who += ", overdue"
+        }
+        return "Banner: " + who
+    }
+
     static func matches(_ item: ActionItem, due: Due, now: Date = Date()) -> Bool {
         guard due != .all else { return true }
         guard let date = item.dueDate else { return false }
@@ -124,14 +161,7 @@ struct ActionBanner: View {
 
     private var due: BannerSettings.Due { BannerSettings.Due(rawValue: dueRaw) ?? .all }
 
-    private var items: [ActionItem] {
-        let people = BannerSettings.people(from: peopleRaw)
-        return store.allActionItems.filter { item in
-            !item.task.isEmpty
-                && BannerSettings.matches(item, people: people, myName: myName)
-                && BannerSettings.matches(item, due: due)
-        }
-    }
+    private var items: [ActionItem] { BannerSettings.items(in: store) }
 
     /// Whether there is anything to show at all.
     static func hasItems(_ store: MeetingStore) -> Bool {
