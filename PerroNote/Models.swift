@@ -43,7 +43,7 @@ struct DiscussionTopic: Codable, Identifiable, Hashable {
 
 /// What one request to Claude used, as reported by Anthropic with the response.
 struct TokenUsage: Codable, Identifiable, Hashable {
-    enum Kind: String, Codable { case draft, redraft, question, review }
+    enum Kind: String, Codable { case draft, redraft, question, review, names }
     var id = UUID()
     var kind: Kind
     var model: String
@@ -239,6 +239,9 @@ struct DetectedVoice: Codable, Identifiable, Hashable {
     var mentionedName: String?
 
     var label: String { name ?? "Speaker \(id)" }
+    /// The confirmed name, or else the best guess (a saved voice, or what the conversation said),
+    /// so the transcript shows names before you go through Who's who.
+    var shownLabel: String { name ?? suggestedName ?? mentionedName ?? "Speaker \(id)" }
 }
 
 struct Meeting: Codable, Identifiable, Hashable {
@@ -287,7 +290,7 @@ struct Meeting: Codable, Identifiable, Hashable {
 
     func label(for speaker: String?) -> String {
         guard let speaker else { return "" }
-        return voices?.first { $0.id == speaker }?.label ?? "Speaker \(speaker)"
+        return voices?.first { $0.id == speaker }?.shownLabel ?? "Speaker \(speaker)"
     }
 
     /// The transcript for the AI with the second each piece starts at, like "[125] Priya: ...".

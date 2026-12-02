@@ -15,6 +15,9 @@ struct SettingsView: View {
     @State private var apiKey = Keychain.get(NotesGenerator.apiKeyName) ?? ""
     @State private var model = UserDefaults.standard.string(forKey: NotesGenerator.modelDefaultsKey) ?? ""
     @State private var claudeModels = ClaudeModels.cached
+    @AppStorage(AfterMeeting.writeNotesKey) private var writeNotesRightAway = false
+    @AppStorage(AfterMeeting.findNamesKey) private var findNames = true
+    @State private var noteTags = AfterMeeting.noteTags
     @State private var refreshingModels = false
     @State private var modelsMessage: String?
     @State private var accounts = OutlookSettings.accounts
@@ -162,6 +165,47 @@ struct SettingsView: View {
 
     private var claudePage: some View {
         Form {
+            Section {
+                Picker("After a meeting", selection: $writeNotesRightAway) {
+                    Text("Show the transcript").tag(false)
+                    Text("Write notes right away").tag(true)
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            } header: {
+                Text("After a meeting")
+            } footer: {
+                Text("Show the transcript finds names but writes no notes until you tap Write notes on the meeting, so you only pay for notes you use. Meetings without notes have no action items, so they don't reach the banner, alerts or web sync.")
+            }
+
+            if !writeNotesRightAway {
+                Section {
+                    if store.allTags.isEmpty {
+                        Text("Tag a meeting and the tag shows up here.").foregroundStyle(.secondary)
+                    }
+                    ForEach(store.allTags, id: \.self) { tag in
+                        Toggle(tag, isOn: Binding(
+                            get: { noteTags.contains(tag.lowercased()) },
+                            set: { on in
+                                if on { noteTags.insert(tag.lowercased()) } else { noteTags.remove(tag.lowercased()) }
+                                AfterMeeting.noteTags = noteTags
+                            }))
+                    }
+                } header: {
+                    Text("Always write notes for these tags")
+                } footer: {
+                    Text("Calls tagged \(CallReviewSettings.current.tag) still get their call review automatically (Call review settings).")
+                }
+            }
+
+            Section {
+                Toggle("Find names from the transcript", isOn: $findNames)
+            } header: {
+                Text("Names")
+            } footer: {
+                Text("Uses Haiku 5.5 to read who is speaking and give the meeting a title, usually well under a cent. Saved voices are always named on the phone for free. Off: only saved voices get names until you write notes.")
+            }
+
             Section {
                 SecureField("sk-ant-…", text: $apiKey)
                     .textInputAutocapitalization(.never)

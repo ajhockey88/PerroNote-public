@@ -72,7 +72,7 @@ struct MeetingDetailView: View {
                     if let error = meeting.errorMessage {
                         VStack(alignment: .leading, spacing: 8) {
                             Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
-                            Button("Try again") { Task { await store.process(id) } }
+                            Button("Try again") { Task { await store.process(id, writeNotes: (meeting.transcript ?? "").isEmpty ? nil : true) } }
                                 .buttonStyle(.bordered)
                         }
                     }
@@ -180,7 +180,7 @@ struct MeetingDetailView: View {
                 let regenerate = pendingRegenerate ?? false
                 pendingRegenerate = nil
                 Task { await store.process(id, regenerateTranscript: regenerate, voiceCount: voiceCount > 1 ? voiceCount : nil,
-                                           template: redraftTemplate, standardNotes: redraftStandard) }
+                                           template: redraftTemplate, standardNotes: redraftStandard, writeNotes: true) }
             }
             Button("Cancel", role: .cancel) { pendingRegenerate = nil }
         } message: {
@@ -248,14 +248,14 @@ struct MeetingDetailView: View {
                     }
                     .disabled(meeting.isBusy)
                     Button { regenerate(meeting, transcript: false) } label: {
-                        Label("Redraft notes", systemImage: "sparkles")
+                        Label(meeting.notes == nil ? "Write notes" : "Redraft notes", systemImage: "sparkles")
                     }
                     .disabled(meeting.isBusy)
                     Menu {
                         Button("Standard notes") { redraftAs(meeting, nil) }
                         ForEach(NoteTemplates.all) { t in Button(t.name) { redraftAs(meeting, t) } }
                     } label: {
-                        Label("Redraft as\u{2026}", systemImage: "rectangle.3.group")
+                        Label(meeting.notes == nil ? "Write notes as\u{2026}" : "Redraft as\u{2026}", systemImage: "rectangle.3.group")
                     }
                     .disabled(meeting.isBusy)
                     Button { regenerate(meeting, transcript: true) } label: {
@@ -340,8 +340,10 @@ struct MeetingDetailView: View {
 
     private func startRegenerate(_ meeting: Meeting, transcript: Bool) {
         if meeting.notesEdited == true { pendingRegenerate = transcript } else {
+            // Re-transcribing a meeting without notes keeps it transcript-only (unless Settings say otherwise).
+            let write: Bool? = transcript && meeting.notes == nil ? nil : true
             Task { await store.process(id, regenerateTranscript: transcript, voiceCount: voiceCount > 1 ? voiceCount : nil,
-                                       template: redraftTemplate, standardNotes: redraftStandard) }
+                                       template: redraftTemplate, standardNotes: redraftStandard, writeNotes: write) }
         }
     }
 
@@ -394,7 +396,7 @@ struct MeetingDetailView: View {
                         ForEach(voices) { voice in
                             HStack(spacing: 5) {
                                 Circle().fill(speakerColor(voice.id)).frame(width: 8, height: 8)
-                                Text(voice.label).font(.caption.weight(.semibold)).lineLimit(1)
+                                Text(voice.shownLabel).font(.caption.weight(.semibold)).lineLimit(1)
                             }
                             .padding(.horizontal, 10).padding(.vertical, 5)
                             .background(Color(.secondarySystemBackground), in: Capsule())
@@ -447,7 +449,7 @@ struct MeetingDetailView: View {
                 if let error = meeting.errorMessage {
                     VStack(alignment: .leading, spacing: 8) {
                         Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
-                        Button("Try again") { Task { await store.process(id) } }
+                        Button("Try again") { Task { await store.process(id, writeNotes: (meeting.transcript ?? "").isEmpty ? nil : true) } }
                             .buttonStyle(.bordered)
                     }
                     .snapToRules(pitch)
@@ -662,8 +664,62 @@ struct MeetingDetailView: View {
             editableList("Open questions", \.openQuestions, notes)
             editableList("Next steps", \.nextSteps, notes)
         } else if !meeting.isBusy && meeting.errorMessage == nil {
-            Text("No notes yet.").foregroundStyle(.secondary).onRules(.body, pitch: rp)
+            if meeting.status == .done, !(meeting.transcript ?? "").isEmpty {
+                writeNotesCard(meeting)
+            } else {
+                Text("No notes yet.").foregroundStyle(.secondary).onRules(.body, pitch: rp)
+            }
         }
+    }
+
+    /// Shown instead of notes on a transcript-only meeting: write them now, with the usual model or another.
+    private func writeNotesCard(_ meeting: Meeting) -> some View {
+        let model = NotesGenerator.model
+        return VStack(spacing: 10) {
+            Image(systemName: "sparkles").font(.title2).foregroundStyle(Color.accentColor)
+            Text("No notes yet").font(.headline)
+            Text("The transcript is ready. Write notes when you need the summary and action items.")
+                .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Button {
+                Task { await store.process(id, writeNotes: true) }
+            } label: {
+                Text("Write notes" + costSuffix(meeting, model))
+                    .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 6)
+            }
+            .buttonStyle(.borderedProminent)
+            HStack(spacing: 4) {
+                Text("With \(modelName(model)) \u{00B7}").foregroundStyle(.secondary)
+                Menu("Change model") {
+                    ForEach(["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
+                        .filter { $0 != model }, id: \.self) { other in
+                        Button(modelName(other) + costSuffix(meeting, other)) {
+                            Task { await store.process(id, writeNotes: true, model: other) }
+                        }
+                    }
+                }
+            }
+            .font(.footnote)
+            Button { showTranscript = true } label: {
+                Label("Open the transcript", systemImage: "doc.text")
+            }
+            .font(.subheadline)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(16)
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func costSuffix(_ meeting: Meeting, _ model: String) -> String {
+        guard let cost = AfterMeeting.estimatedNotesCost(for: meeting, model: model) else { return "" }
+        return " \u{00B7} about " + cost.formatted(.currency(code: "USD").precision(.fractionLength(2)))
+    }
+
+    private func modelName(_ id: String) -> String {
+        if let known = ClaudeModels.cached.first(where: { $0.id == id }) { return known.displayName }
+        // "claude-sonnet-5-5" reads as "Sonnet 5.5".
+        let parts = id.replacingOccurrences(of: "claude-", with: "").split(separator: "-").map(String.init)
+        guard let family = parts.first else { return id }
+        return ([family.capitalized] + [parts.dropFirst().joined(separator: ".")]).joined(separator: " ")
     }
 
     /// Plain text when reading; a gray field when editing.
@@ -1189,6 +1245,8 @@ struct UsageBubble: View {
                 let redrafts = usage.filter { $0.kind == .redraft }
                 let questions = usage.filter { $0.kind == .question }
                 let reviews = usage.filter { $0.kind == .review }
+                let names = usage.filter { $0.kind == .names }
+                if !names.isEmpty { line("Finding names", names); Divider() }
                 if !drafts.isEmpty { line("Notes draft", drafts); Divider() }
                 if !redrafts.isEmpty { line(redrafts.count == 1 ? "Redraft" : "Redrafts \u{00B7} \(redrafts.count)", redrafts); Divider() }
                 if !reviews.isEmpty { line(reviews.count == 1 ? "Call review" : "Call reviews \u{00B7} \(reviews.count)", reviews); Divider() }

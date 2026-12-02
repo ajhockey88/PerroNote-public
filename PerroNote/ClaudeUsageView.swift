@@ -40,6 +40,7 @@ struct ClaudeUsageView: View {
             Slice(name: "Call reviews", amount: of(.review), color: .orange),
             Slice(name: "Questions", amount: of(.question), color: .green),
             Slice(name: "Redrafts", amount: of(.redraft), color: .red),
+            Slice(name: "Finding names", amount: of(.names), color: .teal),
         ]
         if hasBalance { s.append(Slice(name: "Left", amount: left, color: Color(.systemGray5))) }
         return s

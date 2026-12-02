@@ -353,19 +353,23 @@ final class MeetingStore: ObservableObject {
     weak var people: PeopleStore?
 
     /// Transcribes and separates voices (unless a transcript already exists), then drafts the notes.
+    /// `writeNotes` nil follows Settings > After a meeting (and its tags); true writes them now,
+    /// optionally with another `model` for this meeting only.
     func process(_ id: UUID, regenerateTranscript: Bool = false, voiceCount: Int? = nil,
-                 template: NoteTemplate? = nil, standardNotes: Bool = false) async {
+                 template: NoteTemplate? = nil, standardNotes: Bool = false,
+                 writeNotes: Bool? = nil, model: String? = nil) async {
         guard let m = meeting(id), !m.isBusy else { return }
         // One meeting is transcribed at a time, so you can keep recording while an earlier one is still being processed.
         update(id) { $0.status = .transcribing; $0.errorMessage = nil }
         await ProcessingGate.shared.enter()
         await processNow(id, regenerateTranscript: regenerateTranscript, voiceCount: voiceCount,
-                         template: template, standardNotes: standardNotes)
+                         template: template, standardNotes: standardNotes, writeNotes: writeNotes, model: model)
         await ProcessingGate.shared.leave()
     }
 
     private func processNow(_ id: UUID, regenerateTranscript: Bool, voiceCount: Int?,
-                            template: NoteTemplate?, standardNotes: Bool) async {
+                            template: NoteTemplate?, standardNotes: Bool,
+                            writeNotes: Bool?, model: String?) async {
         guard let m = meeting(id) else { return }
 
         if (m.transcript ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || regenerateTranscript {
@@ -425,23 +429,39 @@ final class MeetingStore: ObservableObject {
         }
 
         if let template { update(id) { $0.noteTemplate = template.name } } else if standardNotes { update(id) { $0.noteTemplate = "" } }
+        guard let before = meeting(id) else { return }
+
+        // Transcript only: find names cheaply, then wait until notes are asked for.
+        if !(writeNotes ?? AfterMeeting.writesNotes(for: before)) {
+            await findNames(id)
+            update(id) { $0.status = .done }
+            if let done = meeting(id), done.callReview == nil, CallReviewSettings.applies(to: done) {
+                Task { await reviewCall(id) }
+            }
+            return
+        }
+
         guard let current = meeting(id) else { return }
         update(id) { $0.status = .generating; $0.errorMessage = nil }
+        let notesModel = model ?? NotesGenerator.model
         do {
             let result = try await NotesGenerator.generate(
                 transcript: current.timedTranscript,
                 meetingDate: current.date,
                 attendees: current.attendeeNames ?? [],
                 voicesIdentified: current.hasVoices && (current.speakersConfirmed ?? false),
-                template: NoteTemplates.chosen(current.noteTemplate, date: current.date, tags: current.tags))
+                template: NoteTemplates.chosen(current.noteTemplate, date: current.date, tags: current.tags),
+                model: notesModel)
             update(id) {
                 var notes = result.notes
                 let hadNotes = $0.usage?.contains { $0.kind == .draft || $0.kind == .redraft } ?? false
                 $0.usage = ($0.usage ?? []) + [TokenUsage(kind: hadNotes ? .redraft : .draft,
-                                                          model: NotesGenerator.model, json: result.usage)]
+                                                          model: notesModel, json: result.usage)]
                 Self.carryOverTicks(from: $0.notes, into: &notes)
                 if var voices = $0.voices {
-                    for i in voices.indices { voices[i].mentionedName = result.speakerNames[voices[i].id] }
+                    for i in voices.indices {
+                        voices[i].mentionedName = result.speakerNames[voices[i].id] ?? voices[i].mentionedName
+                    }
                     $0.voices = voices
                 }
                 notes.fillAttendees(voices: $0.voices)
@@ -459,11 +479,32 @@ final class MeetingStore: ObservableObject {
         }
     }
 
+    /// Names unnamed voices from the conversation with the small model, and gives the meeting a title.
+    /// Skipped when turned off, without an API key, or when every voice already has a name.
+    private func findNames(_ id: UUID) async {
+        guard AfterMeeting.findsNames, let m = meeting(id),
+              !(Keychain.get(NotesGenerator.apiKeyName) ?? "").isEmpty else { return }
+        let needsNames = m.hasVoices && (m.voices ?? []).contains { $0.name == nil && $0.suggestedName == nil }
+        guard needsNames || !m.titleEdited else { return }
+        update(id) { $0.status = .diarizing }
+        guard let found = try? await NameFinder.find(in: m) else { return }
+        update(id) {
+            $0.usage = ($0.usage ?? []) + [TokenUsage(kind: .names, model: NameFinder.model, json: found.usage)]
+            if var voices = $0.voices {
+                for i in voices.indices where voices[i].name == nil && voices[i].suggestedName == nil {
+                    if let name = found.names[voices[i].id] { voices[i].mentionedName = name }
+                }
+                $0.voices = voices
+            }
+            if !$0.titleEdited, let title = found.title { $0.title = title }
+        }
+    }
+
     /// Saves who is who, remembers the voices, and puts the real names into the notes.
     /// Notes that already exist get the names swapped in place, so no request goes to Claude.
     func applyIdentification(_ id: UUID, assignments: [String: Person], attendeeNames: [String],
                              people: PeopleStore) async {
-        let oldLabels = Dictionary(uniqueKeysWithValues: (meeting(id)?.voices ?? []).map { ($0.id, $0.label) })
+        let oldLabels = Dictionary(uniqueKeysWithValues: (meeting(id)?.voices ?? []).map { ($0.id, $0.shownLabel) })
         let previousNames = meeting(id)?.attendeeNames ?? meeting(id)?.notes?.attendees ?? []
         update(id) { m in
             m.attendeeNames = attendeeNames
@@ -487,7 +528,8 @@ final class MeetingStore: ObservableObject {
             }
         }
         guard let m = meeting(id), m.status == .done, m.notes != nil else {
-            await process(id)
+            // A transcript-only meeting stays that way: naming people doesn't write notes.
+            if meeting(id)?.status != .done { await process(id) }
             return
         }
         var renames: [String: String] = [:]

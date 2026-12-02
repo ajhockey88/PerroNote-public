@@ -214,7 +214,9 @@ enum NotesGenerator {
     ]
 
     static func generate(transcript: String, meetingDate: Date, attendees: [String] = [],
-                         voicesIdentified: Bool = false, template: NoteTemplate? = nil) async throws -> GeneratedNotes {
+                         voicesIdentified: Bool = false, template: NoteTemplate? = nil,
+                         model chosenModel: String? = nil) async throws -> GeneratedNotes {
+        let model = chosenModel ?? Self.model
         guard let key = Keychain.get(apiKeyName), !key.isEmpty else { throw NotesError.missingKey }
         let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw NotesError.emptyTranscript }
