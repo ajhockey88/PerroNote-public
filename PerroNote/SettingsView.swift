@@ -23,8 +23,8 @@ struct SettingsView: View {
     @State private var accounts = OutlookSettings.accounts
     @State private var vocabWords = Vocabulary.words
     @State private var editingWord: Vocabulary.Word?
-    @AppStorage(Vocabulary.useNamesKey) private var vocabNames = true
-    @AppStorage(Vocabulary.useTagsKey) private var vocabTags = true
+    @AppStorage(Vocabulary.useNamesKey43) private var vocabNames = false
+    @AppStorage(Vocabulary.useTagsKey43) private var vocabTags = false
     @AppStorage(Vocabulary.claudeFixesKey) private var claudeFixes = false
     @AppStorage(BannerSettings.showKey) private var showBanner = true
     @AppStorage(BannerSettings.dueKey) private var bannerDue = BannerSettings.Due.all.rawValue
@@ -129,8 +129,8 @@ struct SettingsView: View {
             Section {
                 Toggle(isOn: $vocabNames) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Use attendee and speaker names")
-                        Text("\(store.listeningNameCount) names from meetings and saved voices")
+                        Text("Use saved people's names")
+                        Text("\(store.listeningNameCount) full names from People. Short names are left out.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -168,7 +168,7 @@ struct SettingsView: View {
             } header: {
                 Text("Words to listen for")
             } footer: {
-                Text("Names, products and jargon that come up in your meetings. With Parakeet, a small extra model listens for them on the phone (it downloads once) and fixes them where they were heard as something that sounds alike. Claude uses these spellings too. Works best with up to about 100 words. Swipe to delete.")
+                Text("Names, products and jargon that come up in your meetings. With Parakeet, a small extra model listens for them on the phone (it downloads once) and fixes them where they were heard as something that sounds alike. Claude uses these spellings too. Add full, distinctive names and terms: short everyday-sounding words can be swapped in by mistake. Works best with up to about 100 words. Swipe to delete.")
             }
 
             Section {
