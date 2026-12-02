@@ -102,16 +102,21 @@ struct TranscriptSearchView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @FocusState private var focused: Bool
+    /// Every meeting with its transcript, archived ones included, read from disk when the search opens.
+    @State private var all: [Meeting]?
 
-    private var results: [TranscriptSearch.Result] { TranscriptSearch.search(query, in: store.meetings) }
+    private var results: [TranscriptSearch.Result] { TranscriptSearch.search(query, in: all ?? store.meetings) }
 
     var body: some View {
         NavigationStack {
             let found = results
             let words = TranscriptSearch.terms(query)
             List {
+                if all == nil {
+                    HStack(spacing: 8) { ProgressView(); Text("Loading transcripts…").foregroundStyle(.secondary) }
+                }
                 if query.trimmingCharacters(in: .whitespaces).count < 2 {
-                    Text("Type a word or phrase to find it in every meeting\u{2019}s transcript. Matching is by the words you type, on this phone.")
+                    Text("Type a word or phrase to find it in every meeting\u{2019}s transcript, archived ones too. Matching is by the words you type, on this phone.")
                         .foregroundStyle(.secondary)
                 } else if found.isEmpty {
                     Text("No transcript has all of those words in one line.").foregroundStyle(.secondary)
@@ -141,6 +146,7 @@ struct TranscriptSearchView: View {
             }
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search transcripts")
             .navigationTitle("Search transcripts")
+            .task { if all == nil { all = await store.fullMeetings() } }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
         }

@@ -65,6 +65,7 @@ struct SettingsView: View {
                     NavigationLink { claudePage } label: { SettingsRow(title: "Notes and Claude", icon: "sparkles", color: .indigo) }
                     NavigationLink { ClaudeUsageView() } label: { SettingsRow(title: "Claude usage", icon: "chart.pie.fill", color: .purple) }
                     NavigationLink { TagColorsView() } label: { SettingsRow(title: "Tags and colors", icon: "tag.fill", color: .orange) }
+                    NavigationLink { StorageSettingsView() } label: { SettingsRow(title: "Storage and archive", icon: "archivebox.fill", color: .gray) }
                 }
 
                 Section("Action items") {
@@ -718,4 +719,81 @@ struct VocabularyWordEditor: View {
         }
         .presentationDetents([.medium, .large])
     }
+}
+
+/// Settings > Storage and archive: when meetings move to the Archive and finished items stop showing,
+/// and what takes up space on the phone.
+struct StorageSettingsView: View {
+    @EnvironmentObject private var store: MeetingStore
+    @AppStorage(ArchiveSettings.monthsKey) private var months = 3
+    @AppStorage(ArchiveSettings.keepOpenKey) private var keepOpen = true
+    @AppStorage(ArchiveSettings.hideDoneKey) private var hideDays = 14
+    @State private var sizes: (audio: Int64, transcripts: Int64, index: Int64)?
+
+    var body: some View {
+        Form {
+            Section {
+                Picker("Archive meetings after", selection: $months) {
+                    Text("1 month").tag(1)
+                    Text("3 months").tag(3)
+                    Text("6 months").tag(6)
+                    Text("1 year").tag(12)
+                    Text("Never").tag(0)
+                }
+                Toggle(isOn: $keepOpen) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Keep their open action items")
+                        Text("Still listed on Action items until done").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            } header: {
+                Text("Archive")
+            } footer: {
+                Text("Archived meetings stay on this phone, in search and in Ask all meetings. Their transcripts just aren't loaded until you open one. Swipe a meeting to archive or restore it by hand.")
+            }
+
+            Section {
+                Picker("Hide finished items after", selection: $hideDays) {
+                    Text("1 week").tag(7)
+                    Text("2 weeks").tag(14)
+                    Text("1 month").tag(30)
+                    Text("3 months").tag(90)
+                    Text("Never").tag(0)
+                }
+            } header: {
+                Text("Action items")
+            } footer: {
+                Text("Finished items older than this leave the All view on Action items. They are still in their meeting.")
+            }
+
+            Section("On this phone") {
+                let archived = store.archivedMeetings.count
+                LabeledContent("Meetings", value: "\(store.meetings.count)")
+                LabeledContent("In the archive", value: "\(archived)")
+                if let sizes {
+                    LabeledContent("Audio", value: bytes(sizes.audio))
+                    LabeledContent("Transcripts", value: bytes(sizes.transcripts))
+                    LabeledContent("Meeting list and notes", value: bytes(sizes.index))
+                } else {
+                    HStack { Text("Working out sizes…").foregroundStyle(.secondary); Spacer(); ProgressView() }
+                }
+            }
+        }
+        .navigationTitle("Storage and archive")
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            sizes = await Task.detached(priority: .utility) {
+                let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                func folder(_ name: String) -> Int64 {
+                    let url = docs.appendingPathComponent(name, isDirectory: true)
+                    let files = (try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+                    return files.reduce(Int64(0)) { $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+                }
+                let index = (try? docs.appendingPathComponent("meetings.json").resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                return (folder("Audio"), folder("Meetings"), Int64(index))
+            }.value
+        }
+    }
+
+    private func bytes(_ n: Int64) -> String { ByteCountFormatter.string(fromByteCount: n, countStyle: .file) }
 }

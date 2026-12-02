@@ -7,6 +7,10 @@ struct ActionItemsView: View {
     @EnvironmentObject private var store: MeetingStore
     @State private var showDone = false
     @AppStorage(AppAppearance.key) private var appearance = AppAppearance.system.rawValue
+    // Read so the list redraws when the archive settings change.
+    @AppStorage(ArchiveSettings.monthsKey) private var archiveMonths = 3
+    @AppStorage(ArchiveSettings.keepOpenKey) private var archiveKeepOpen = true
+    @AppStorage(ArchiveSettings.hideDoneKey) private var hideDoneDays = 14
 
     private var paper: Bool { appearance == AppAppearance.paper.rawValue }
 
@@ -39,17 +43,25 @@ struct ActionItemsView: View {
     private var loose: [ActionItem] {
         guard tagFilter == nil else { return [] }
         return store.tagsFirst(store.looseItems.filter { item in
-            (showDone || !item.done) && ownedByPick(item) && dateFilter.contains(item.created ?? .distantPast)
+            (showDone ? !ArchiveSettings.hidesDone(item, meetingDate: nil) : !item.done)
+                && ownedByPick(item) && dateFilter.contains(item.created ?? .distantPast)
         })
     }
 
     private var groups: [(meeting: Meeting, items: [ActionItem])] {
-        store.meetings.compactMap { meeting in
+        let archiveCutoff = ArchiveSettings.cutoff
+        let keepOpen = ArchiveSettings.keepOpenItems
+        let doneCutoff = ArchiveSettings.doneCutoff
+        return store.meetings.compactMap { meeting in
             guard dateFilter.contains(meeting.date),
                   tagFilter.map({ t in (meeting.tags ?? []).contains { $0.caseInsensitiveCompare(t) == .orderedSame } }) ?? true
             else { return nil }
+            // Archived meetings keep only their open items here, and only when Settings say so.
+            let archived = ArchiveSettings.isArchived(meeting, cutoff: archiveCutoff)
+            if archived && !keepOpen { return nil }
             let items = (meeting.notes?.actionItems ?? []).filter { item in
-                (showDone || !item.done)
+                (showDone ? !(archived && item.done) && !ArchiveSettings.hidesDone(item, meetingDate: meeting.date, cutoff: doneCutoff)
+                          : !item.done)
                     && (person.map { p in actionOwners(item).contains { isEveryoneOwner($0) || $0.caseInsensitiveCompare(p) == .orderedSame } } ?? true)
             }
             return items.isEmpty ? nil : (meeting, store.tagsFirst(items))
