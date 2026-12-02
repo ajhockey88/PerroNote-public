@@ -13,6 +13,8 @@ struct MeetingDetailView: View {
     @State private var renaming = false
     @State private var newTitle = ""
     @State private var pickingAccount = false
+    /// The account picker is sending the transcript (a meeting without notes), not the notes.
+    @State private var sendingTranscript = false
     @State private var noAccounts = false
     @State private var showSettings = false
     @State private var share: ShareItems?
@@ -85,7 +87,7 @@ struct MeetingDetailView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding()
-                .padding(.bottom, meeting.notes != nil ? 90 : 0)
+                .padding(.bottom, meeting.notes != nil || canSendTranscript(meeting) ? 90 : 0)
             }
         }
         .background {
@@ -99,7 +101,7 @@ struct MeetingDetailView: View {
             if paper { PaperBackground() }
         }
         .overlay(alignment: .bottom) {
-            if meeting.notes != nil && !showReview { bottomBar(meeting) }
+            if (meeting.notes != nil || canSendTranscript(meeting)) && !showReview { bottomBar(meeting) }
         }
         .navigationDestination(isPresented: $showTranscript) { TranscriptScreen(id: id) }
         .overlay {
@@ -140,9 +142,10 @@ struct MeetingDetailView: View {
             }
             .presentationDetents([.medium])
         }
-        .confirmationDialog("Send these notes to", isPresented: $pickingAccount, titleVisibility: .visible) {
+        .confirmationDialog(sendingTranscript ? "Send this transcript to" : "Send these notes to",
+                            isPresented: $pickingAccount, titleVisibility: .visible) {
             ForEach(OutlookSettings.accounts) { account in
-                Button(account.name) { send(meeting, to: account) }
+                Button(account.name) { deliver(meeting, to: account) }
             }
             Button("Custom\u{2026}") { customEmail = ""; customAddress = true }
             Button("Cancel", role: .cancel) {}
@@ -156,11 +159,12 @@ struct MeetingDetailView: View {
             Button("Send") {
                 let email = customEmail.trimmingCharacters(in: .whitespacesAndNewlines)
                 let target = OutlookAccount(name: email, email: email)
-                if target.isValid { send(meeting, to: target) } else { sendError = "\u{201C}\(email)\u{201D} isn't a full email address." }
+                if target.isValid { deliver(meeting, to: target) } else { sendError = "\u{201C}\(email)\u{201D} isn't a full email address." }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("The notes and the Word document go to this address once. It isn't saved.")
+            Text(sendingTranscript ? "The transcript goes to this address once. It isn't saved."
+                 : "The notes and the Word document go to this address once. It isn't saved.")
         }
         .alert("Set up sending first", isPresented: $noAccounts) {
             Button("Open Settings") { showSettings = true }
@@ -347,6 +351,37 @@ struct MeetingDetailView: View {
         }
     }
 
+    /// A meeting without notes can still be sent: its transcript, with names.
+    private func canSendTranscript(_ meeting: Meeting) -> Bool {
+        meeting.notes == nil && meeting.status == .done && !(meeting.transcript ?? "").isEmpty
+    }
+
+    private func deliver(_ meeting: Meeting, to account: OutlookAccount) {
+        if sendingTranscript { sendTranscript(meeting, to: account) } else { send(meeting, to: account) }
+    }
+
+    /// Emails the transcript, with names, in the body and as a .txt file.
+    private func sendTranscript(_ meeting: Meeting, to account: OutlookAccount) {
+        let current = store.meeting(id) ?? meeting
+        let credentials = GmailMailer.Credentials(address: MailSettings.address, appPassword: MailSettings.appPassword)
+        sending = true
+        Task {
+            do {
+                try await GmailMailer.send(from: credentials, to: account,
+                                           subject: MeetingExport.transcriptSubject(current),
+                                           html: MeetingExport.transcriptHTML(for: current),
+                                           plain: MeetingExport.transcriptText(for: current),
+                                           attachments: MeetingExport.transcriptAttachment(for: current))
+                withAnimation { toast = "Transcript sent to \(account.name)" }
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                withAnimation { toast = nil }
+            } catch {
+                sendError = error.localizedDescription
+            }
+            sending = false
+        }
+    }
+
     /// Sends the notes as they are on screen, edits included, with the Word document and the transcript attached.
     private func send(_ meeting: Meeting, to account: OutlookAccount) {
         guard let notes = store.meeting(id)?.notes else { return }
@@ -464,7 +499,7 @@ struct MeetingDetailView: View {
             .padding(.leading, Paper.textX)
             .padding(.trailing, 16)
             .padding(.top, Paper.lead(pitch))
-            .padding(.bottom, meeting.notes != nil ? 90 : 0)
+            .padding(.bottom, meeting.notes != nil || canSendTranscript(meeting) ? 90 : 0)
         }
         .frame(maxWidth: .infinity, minHeight: minHeight, alignment: .topLeading)
         .background(alignment: .top) { PaperRules(pitch: pitch, from: headerHeight, topLine: true) }
@@ -601,9 +636,10 @@ struct MeetingDetailView: View {
                     }
                     .buttonStyle(.plain)
                     Button {
+                        sendingTranscript = meeting.notes == nil
                         if !MailSettings.isConfigured { noAccounts = true } else { pickingAccount = true }
                     } label: {
-                        Label("Send to Outlook", systemImage: "paperplane.fill")
+                        Label(meeting.notes == nil ? "Send transcript" : "Send to Outlook", systemImage: "paperplane.fill")
                             .font(.headline)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 12)
