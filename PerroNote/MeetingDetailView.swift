@@ -104,6 +104,7 @@ struct MeetingDetailView: View {
             if (meeting.notes != nil || canSendTranscript(meeting)) && !showReview { bottomBar(meeting) }
         }
         .navigationDestination(isPresented: $showTranscript) { TranscriptScreen(id: id) }
+        .onAppear { store.ensureLoaded(id) }
         .overlay {
             if showUsage {
                 ZStack {
@@ -276,6 +277,16 @@ struct MeetingDetailView: View {
                     .disabled(meeting.isBusy || (meeting.transcript ?? "").isEmpty)
                     Button { showUsage = true } label: {
                         Label("Token usage", systemImage: "clock")
+                    }
+                    if store.isArchived(meeting) {
+                        Button { store.setArchived(id, false) } label: {
+                            Label("Restore from Archive", systemImage: "arrow.uturn.backward")
+                        }
+                    } else {
+                        Button { store.setArchived(id, true) } label: {
+                            Label("Archive", systemImage: "archivebox")
+                        }
+                        .disabled(meeting.isBusy)
                     }
                     Button(role: .destructive) {
                         store.delete(id)
@@ -1141,6 +1152,7 @@ struct TranscriptScreen: View {
             Text(shareError ?? "")
         }
         .onDisappear { player.stop() }
+        .onAppear { store.ensureLoaded(id) }
         .sheet(item: $tapped) { word in
             CorrectWordSheet(word: word) { action in
                 guard let meeting = store.meeting(id) else { return }

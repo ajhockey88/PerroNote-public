@@ -5,7 +5,11 @@ struct ActionItem: Codable, Identifiable, Hashable {
     var task: String
     var owner: String?
     var due: String?
-    var done = false
+    var done = false {
+        didSet { if done != oldValue { doneAt = done ? Date() : nil } }
+    }
+    /// When it was ticked, so finished items can be hidden after a while. Nil for items ticked before 1.7 (42).
+    var doneAt: Date? = nil
     /// When you added it yourself on the action items page. Nil for items from meeting notes.
     var created: Date? = nil
     /// Your own details about the item, written on the website or in the app.
@@ -287,6 +291,8 @@ struct Meeting: Codable, Identifiable, Hashable {
     var sourceName: String?
     /// Words changed after transcription, newest last.
     var wordFixes: [WordFix]?
+    /// True when archived by hand, false when brought back by hand, nil to follow the age rule in Settings.
+    var archived: Bool?
 
     /// Whether this person was in the meeting: listed, named for a voice, or named by the notes.
     func includes(_ person: String) -> Bool {
@@ -546,5 +552,81 @@ extension Date {
     func roundedToQuarterHour() -> Date {
         let step: TimeInterval = 15 * 60
         return Date(timeIntervalSinceReferenceDate: (timeIntervalSinceReferenceDate / step).rounded() * step)
+    }
+}
+
+/// The heavy part of a meeting, kept in its own file (Documents/Meetings/<id>.json) and loaded only when needed:
+/// the transcript in its three forms and the voice prints. The list and action items never need it.
+struct MeetingContent: Codable, Equatable {
+    var transcript: String?
+    var lines: [TranscriptLine]?
+    var timeline: [TranscriptLine]?
+    /// Voice prints by voice id.
+    var embeddings: [String: [Float]]?
+}
+
+extension Meeting {
+    var content: MeetingContent {
+        let prints = voices.map { Dictionary($0.map { ($0.id, $0.embedding) }, uniquingKeysWith: { a, _ in a }) }
+        return MeetingContent(transcript: transcript, lines: lines, timeline: timeline, embeddings: prints)
+    }
+
+    /// The meeting without its heavy part, as kept in meetings.json.
+    var stripped: Meeting {
+        var m = self
+        m.transcript = nil
+        m.lines = nil
+        m.timeline = nil
+        if var v = m.voices {
+            for i in v.indices { v[i].embedding = [] }
+            m.voices = v
+        }
+        return m
+    }
+
+    mutating func apply(_ c: MeetingContent) {
+        transcript = c.transcript
+        lines = c.lines
+        timeline = c.timeline
+        if var v = voices, let prints = c.embeddings {
+            for i in v.indices { if let e = prints[v[i].id] { v[i].embedding = e } }
+            voices = v
+        }
+    }
+}
+
+/// When meetings move to the Archive, and when finished action items stop showing.
+enum ArchiveSettings {
+    static let monthsKey = "archive-after-months"
+    static let keepOpenKey = "archive-keep-open-items"
+    static let hideDoneKey = "hide-done-after-days"
+
+    /// 0 means never.
+    static var months: Int { UserDefaults.standard.object(forKey: monthsKey) as? Int ?? 3 }
+    static var keepOpenItems: Bool { UserDefaults.standard.object(forKey: keepOpenKey) as? Bool ?? true }
+    /// 0 means never.
+    static var hideDoneDays: Int { UserDefaults.standard.object(forKey: hideDoneKey) as? Int ?? 14 }
+
+    static var cutoff: Date? {
+        months > 0 ? Calendar.current.date(byAdding: .month, value: -months, to: Calendar.current.startOfDay(for: Date())) : nil
+    }
+
+    static var doneCutoff: Date? {
+        hideDoneDays > 0 ? Calendar.current.date(byAdding: .day, value: -hideDoneDays, to: Date()) : nil
+    }
+
+    static func isArchived(_ m: Meeting, cutoff: Date? = ArchiveSettings.cutoff) -> Bool {
+        if m.isBusy { return false }
+        if let a = m.archived { return a }
+        guard let cutoff else { return false }
+        return m.date < cutoff
+    }
+
+    /// A finished item from long enough ago to leave the All view. Items ticked before this setting existed
+    /// count from their meeting's date, or when you added them.
+    static func hidesDone(_ item: ActionItem, meetingDate: Date?, cutoff: Date? = ArchiveSettings.doneCutoff) -> Bool {
+        guard item.done, let cutoff else { return false }
+        guard let when = item.doneAt ?? meetingDate ?? item.created else { return false }
+        return when < cutoff
     }
 }

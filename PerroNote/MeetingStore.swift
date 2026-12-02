@@ -33,6 +33,22 @@ final class MeetingStore: ObservableObject {
     private static var indexURL: URL { documents.appendingPathComponent("meetings.json") }
     private static var looseURL: URL { documents.appendingPathComponent("action-items.json") }
     private static var usageURL: URL { documents.appendingPathComponent("usage-log.json") }
+    /// One file per meeting with its transcript and voice prints (from 1.7 (42)).
+    private nonisolated static var contentFolder: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Meetings", isDirectory: true)
+    }
+    private nonisolated static func contentURL(_ id: UUID) -> URL {
+        contentFolder.appendingPathComponent("\(id.uuidString).json")
+    }
+    private static let storageVersionKey = "meetings-storage-version"
+
+    /// Meetings whose transcript and voice prints are in memory. Archived meetings load theirs when opened.
+    private var loaded: Set<UUID> = []
+    /// What was last written to each meeting's content file, so a save only writes the ones that changed.
+    private var savedContent: [UUID: MeetingContent] = [:]
+    /// Disk writes happen here, off the main thread, in order.
+    private let disk = DispatchQueue(label: "perronote.meetings.disk", qos: .utility)
 
     nonisolated static func audioURL(for fileName: String) -> URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -57,6 +73,7 @@ final class MeetingStore: ObservableObject {
     func add(fileName: String, duration: TimeInterval, date: Date = Date()) -> UUID {
         let title = "Meeting " + date.formatted(date: .abbreviated, time: .shortened)
         let meeting = Meeting(title: title, date: date, duration: duration, audioFile: fileName)
+        loaded.insert(meeting.id)
         meetings.insert(meeting, at: 0)
         save()
         return meeting.id
@@ -353,6 +370,10 @@ final class MeetingStore: ObservableObject {
     func delete(_ id: UUID) {
         guard let m = meeting(id) else { return }
         try? FileManager.default.removeItem(at: Self.audioURL(for: m.audioFile))
+        let contentFile = Self.contentURL(id)
+        disk.async { try? FileManager.default.removeItem(at: contentFile) }
+        loaded.remove(id)
+        savedContent[id] = nil
         meetings.removeAll { $0.id == id }
         save()
     }
@@ -364,6 +385,7 @@ final class MeetingStore: ObservableObject {
 
     /// Reviews a help desk call against your process. Runs beside the notes, never instead of them.
     func reviewCall(_ id: UUID) async {
+        ensureLoaded(id)
         guard let m = meeting(id), !reviewing.contains(id) else { return }
         reviewing.insert(id)
         reviewErrors[id] = nil
@@ -388,6 +410,7 @@ final class MeetingStore: ObservableObject {
     func process(_ id: UUID, regenerateTranscript: Bool = false, voiceCount: Int? = nil,
                  template: NoteTemplate? = nil, standardNotes: Bool = false,
                  writeNotes: Bool? = nil, model: String? = nil) async {
+        ensureLoaded(id)
         guard let m = meeting(id), !m.isBusy else { return }
         // One meeting is transcribed at a time, so you can keep recording while an earlier one is still being processed.
         update(id) { $0.status = .transcribing; $0.errorMessage = nil }
@@ -572,6 +595,7 @@ final class MeetingStore: ObservableObject {
     /// Returns how many places changed.
     @discardableResult
     func correct(_ id: UUID, heard: String, fixed: String, line: UUID? = nil) -> Int {
+        ensureLoaded(id)
         var changed = 0
         update(id) { changed = Self.replace(heard, with: fixed, in: &$0, onlyLine: line, byClaude: false) }
         return changed
@@ -579,6 +603,7 @@ final class MeetingStore: ObservableObject {
 
     /// Puts a fixed word back to what was heard, and forgets the fix.
     func undo(_ id: UUID, fix: WordFix) {
+        ensureLoaded(id)
         update(id) {
             Self.replace(fix.fixed, with: fix.heard, in: &$0, record: false)
             $0.wordFixes?.removeAll { $0.id == fix.id }
@@ -628,6 +653,7 @@ final class MeetingStore: ObservableObject {
     /// Notes that already exist get the names swapped in place, so no request goes to Claude.
     func applyIdentification(_ id: UUID, assignments: [String: Person], attendeeNames: [String],
                              people: PeopleStore) async {
+        ensureLoaded(id)
         let oldLabels = Dictionary(uniqueKeysWithValues: (meeting(id)?.voices ?? []).map { ($0.id, $0.shownLabel) })
         let previousNames = meeting(id)?.attendeeNames ?? meeting(id)?.notes?.attendees ?? []
         update(id) { m in
@@ -724,10 +750,112 @@ final class MeetingStore: ObservableObject {
         }
     }
 
+    /// Reads meetings.json, then the content of every meeting that isn't archived. The first launch of 1.7 (42)
+    /// moves each meeting's transcript out of meetings.json into its own file, keeping a copy of the old file.
     private func load() {
         guard let data = try? Data(contentsOf: Self.indexURL),
-              let decoded = try? JSONDecoder().decode([Meeting].self, from: data) else { return }
+              var decoded = try? JSONDecoder().decode([Meeting].self, from: data) else { return }
+        let fm = FileManager.default
+        try? fm.createDirectory(at: Self.contentFolder, withIntermediateDirectories: true)
+
+        if UserDefaults.standard.integer(forKey: Self.storageVersionKey) < 2 {
+            // Everything is still in one file: write each meeting's content out before meetings.json is slimmed.
+            let backup = Self.documents.appendingPathComponent("meetings-before-1.7.42.json")
+            if !fm.fileExists(atPath: backup.path) { try? fm.copyItem(at: Self.indexURL, to: backup) }
+            let encoder = JSONEncoder()
+            var ok = true
+            for m in decoded {
+                let c = m.content
+                do {
+                    try encoder.encode(c).write(to: Self.contentURL(m.id), options: .atomic)
+                    savedContent[m.id] = c
+                } catch {
+                    ok = false
+                }
+            }
+            guard ok else {
+                // Keep the old layout this time rather than risk losing a transcript.
+                meetings = decoded
+                loaded = Set(decoded.map(\.id))
+                return
+            }
+            UserDefaults.standard.set(2, forKey: Self.storageVersionKey)
+            let cutoff = ArchiveSettings.cutoff
+            for i in decoded.indices {
+                if ArchiveSettings.isArchived(decoded[i], cutoff: cutoff) {
+                    decoded[i] = decoded[i].stripped
+                    savedContent[decoded[i].id] = nil
+                } else {
+                    loaded.insert(decoded[i].id)
+                }
+            }
+            meetings = decoded
+            return
+        }
+
+        let cutoff = ArchiveSettings.cutoff
+        for i in decoded.indices where !ArchiveSettings.isArchived(decoded[i], cutoff: cutoff) {
+            if let c = Self.readContent(decoded[i].id) {
+                decoded[i].apply(c)
+                savedContent[decoded[i].id] = c
+            }
+            loaded.insert(decoded[i].id)
+        }
         meetings = decoded
+    }
+
+    private nonisolated static func readContent(_ id: UUID) -> MeetingContent? {
+        guard let data = try? Data(contentsOf: contentURL(id)) else { return nil }
+        return try? JSONDecoder().decode(MeetingContent.self, from: data)
+    }
+
+    /// Loads an archived meeting's transcript and voice prints, if they aren't in memory yet.
+    /// Call before opening a meeting, or before anything that reads or changes its transcript.
+    func ensureLoaded(_ id: UUID) {
+        guard !loaded.contains(id), let i = meetings.firstIndex(where: { $0.id == id }) else { return }
+        loaded.insert(id)
+        guard let c = Self.readContent(id) else { return }
+        savedContent[id] = c
+        meetings[i].apply(c)
+    }
+
+    /// Every meeting, or the ones given, with its transcript, reading archived ones from disk off the main thread.
+    /// For searching transcripts and asking across all meetings; nothing is kept in memory afterwards.
+    func fullMeetings(_ only: Set<UUID>? = nil) async -> [Meeting] {
+        let all = meetings.filter { only?.contains($0.id) ?? true }
+        let missing = all.filter { !loaded.contains($0.id) }.map(\.id)
+        guard !missing.isEmpty else { return all }
+        let contents: [UUID: MeetingContent] = await Task.detached(priority: .userInitiated) {
+            var out: [UUID: MeetingContent] = [:]
+            for id in missing { if let c = Self.readContent(id) { out[id] = c } }
+            return out
+        }.value
+        return all.map { m in
+            guard let c = contents[m.id] else { return m }
+            var full = m
+            full.apply(c)
+            return full
+        }
+    }
+
+    // MARK: Archive
+
+    func isArchived(_ m: Meeting) -> Bool { ArchiveSettings.isArchived(m) }
+
+    /// Meetings on the main list: everything not archived.
+    var activeMeetings: [Meeting] {
+        let cutoff = ArchiveSettings.cutoff
+        return meetings.filter { !ArchiveSettings.isArchived($0, cutoff: cutoff) }
+    }
+
+    var archivedMeetings: [Meeting] {
+        let cutoff = ArchiveSettings.cutoff
+        return meetings.filter { ArchiveSettings.isArchived($0, cutoff: cutoff) }
+    }
+
+    /// Archives a meeting by hand, or brings it back (it then stays out of the archive whatever its age).
+    func setArchived(_ id: UUID, _ archived: Bool) {
+        update(id) { $0.archived = archived }
     }
 
     private func loadLoose() {
@@ -747,9 +875,35 @@ final class MeetingStore: ObservableObject {
         }
     }
 
+    /// Writes meetings.json (summaries only) and the content file of each meeting whose transcript changed.
+    /// Encoding and writing happen off the main thread, content files first.
     private func save() {
-        guard let data = try? JSONEncoder().encode(meetings) else { return }
-        try? data.write(to: Self.indexURL, options: .atomic)
+        if UserDefaults.standard.integer(forKey: Self.storageVersionKey) < 2 {
+            // Migration didn't finish: keep the old single-file layout.
+            let all = meetings
+            let url = Self.indexURL
+            disk.async { if let data = try? JSONEncoder().encode(all) { try? data.write(to: url, options: .atomic) } }
+            syncUsageLog()
+            refreshAlerts()
+            return
+        }
+        var changed: [(UUID, MeetingContent)] = []
+        for m in meetings where loaded.contains(m.id) {
+            let c = m.content
+            if savedContent[m.id] != c {
+                savedContent[m.id] = c
+                changed.append((m.id, c))
+            }
+        }
+        let index = meetings.map(\.stripped)
+        let indexURL = Self.indexURL
+        disk.async {
+            let encoder = JSONEncoder()
+            for (id, c) in changed {
+                if let data = try? encoder.encode(c) { try? data.write(to: Self.contentURL(id), options: .atomic) }
+            }
+            if let data = try? encoder.encode(index) { try? data.write(to: indexURL, options: .atomic) }
+        }
         syncUsageLog()
         refreshAlerts()
     }

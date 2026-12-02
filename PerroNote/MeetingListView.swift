@@ -22,6 +22,10 @@ struct MeetingListView: View {
     /// Where the scrolling chip rows are; a sideways drag that starts on one scrolls the chips, never the page.
     @State private var noSwipeZones: [PageSwipeZones.Zone] = []
     @AppStorage(BannerSettings.showKey) private var showBanner = true
+    // Read so the list redraws when the archive settings change.
+    @AppStorage(ArchiveSettings.monthsKey) private var archiveMonths = 3
+    @AppStorage(ArchiveSettings.keepOpenKey) private var archiveKeepOpen = true
+    @AppStorage(ArchiveSettings.hideDoneKey) private var hideDoneDays = 14
     @ObservedObject private var recordRequest = RecordRequest.shared
     @GestureState(resetTransaction: Transaction(animation: MeetingListView.pageSpring)) private var swipe = PageSwipe()
     @AppStorage(AppAppearance.key) private var appearance = AppAppearance.system.rawValue
@@ -34,8 +38,10 @@ struct MeetingListView: View {
         store.allActionItems.filter { !$0.done && !$0.task.isEmpty }.count
     }
 
+    /// Recent meetings, or every meeting (archived too) while searching or picking a date.
     private var visible: [Meeting] {
-        store.meetings.filter { m in
+        let source = query.isEmpty && filter == .all ? store.activeMeetings : store.meetings
+        return source.filter { m in
             filter.contains(m.date) && m.matches(query)
                 && (tagFilter.map { t in (m.tags ?? []).contains { $0.caseInsensitiveCompare(t) == .orderedSame } } ?? true)
         }
@@ -90,6 +96,7 @@ struct MeetingListView: View {
             .coordinateSpace(name: PageSwipeZones.space)
             .onPreferenceChange(PageSwipeZones.self) { noSwipeZones = $0 }
             .navigationDestination(for: UUID.self) { MeetingDetailView(id: $0) }
+            .navigationDestination(for: ArchiveRoute.self) { _ in ArchiveView { path.append($0) } }
             .navigationDestination(for: TranscriptRoute.self) { TranscriptScreen(id: $0.id, focusLine: $0.line, terms: $0.terms) }
             .navigationDestination(for: PeopleRoute.self) { _ in PeopleView() }
             .navigationDestination(for: PersonRoute.self) { PersonView(name: $0.name) }
@@ -97,7 +104,7 @@ struct MeetingListView: View {
         }
         .fullScreenCover(isPresented: $showRecorder) { RecordingView() }
         .sheet(isPresented: $searchingTranscripts) {
-            TranscriptSearchView { route in path.append(route) }
+            TranscriptSearchView { route in store.ensureLoaded(route.id); path.append(route) }
         }
         .sheet(isPresented: $askingAll) { AskMeetingView(meeting: nil) }
         .sheet(item: $tagging) { TagsView(meetingID: $0.id) }
@@ -430,6 +437,7 @@ struct MeetingListView: View {
                                 .padding(.bottom, pitch)
                         }
                     }
+                    if query.isEmpty && filter == .all { archiveRow.padding(.leading, Paper.marginX).padding(.trailing, 12) }
                     Color.clear.frame(height: pitch * 3)
                 }
                 .padding(.top, pitch + Paper.lead(pitch))
@@ -475,13 +483,26 @@ struct MeetingListView: View {
                 ForEach(groups, id: \.day) { group in
                     Section {
                         ForEach(group.meetings) { meeting in
-                            openable(MeetingRow(meeting: meeting), meeting.id)
+                            openable(MeetingRow(meeting: meeting, archived: store.isArchived(meeting)), meeting.id)
                                 .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
                                 .listRowBackground(Color.clear)
                                 .listRowSeparator(.hidden)
-                        }
-                        .onDelete { offsets in
-                            offsets.map { group.meetings[$0].id }.forEach(store.delete)
+                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                    Button(role: .destructive) { store.delete(meeting.id) } label: {
+                                        Label("Delete", systemImage: "trash")
+                                    }
+                                    if store.isArchived(meeting) {
+                                        Button { store.setArchived(meeting.id, false) } label: {
+                                            Label("Restore", systemImage: "arrow.uturn.backward")
+                                        }
+                                        .tint(.indigo)
+                                    } else if !meeting.isBusy {
+                                        Button { store.setArchived(meeting.id, true) } label: {
+                                            Label("Archive", systemImage: "archivebox")
+                                        }
+                                        .tint(.gray)
+                                    }
+                                }
                         }
                     } header: {
                         Text(dayTitle(group.day))
@@ -490,6 +511,7 @@ struct MeetingListView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                if query.isEmpty && filter == .all { archiveRow.listRowBackground(Color.clear).listRowSeparator(.hidden) }
                 Color.clear.frame(height: 70).listRowBackground(Color.clear).listRowSeparator(.hidden)
             }
             .listStyle(.plain)
@@ -497,11 +519,37 @@ struct MeetingListView: View {
         }
     }
 
+    /// The way into older meetings, under the recent ones. Hidden when nothing is archived.
+    @ViewBuilder private var archiveRow: some View {
+        let archived = store.archivedMeetings
+        if !archived.isEmpty {
+            Button { path.append(ArchiveRoute()) } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "archivebox.fill")
+                        .font(.body)
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 34)
+                        .background(Color.gray, in: RoundedRectangle(cornerRadius: 9))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Archive").font(.headline).foregroundStyle(.primary)
+                        Text("\(archived.count) meeting\(archived.count == 1 ? "" : "s") \u{00B7} still searchable")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                }
+                .padding(12)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
     /// Tap opens the meeting; holding a finger on it opens its tags.
     private func openable(_ row: some View, _ id: UUID) -> some View {
         row
             .contentShape(Rectangle())
-            .onTapGesture { path.append(id) }
+            .onTapGesture { store.ensureLoaded(id); path.append(id) }
             .onLongPressGesture(minimumDuration: 0.4) {
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 tagging = TagTarget(id: id)
@@ -547,6 +595,9 @@ extension View {
         })
     }
 }
+
+/// Opens the Archive from the meetings list.
+struct ArchiveRoute: Hashable {}
 
 /// The meeting whose tags sheet is open.
 private struct TagTarget: Identifiable {
@@ -597,8 +648,10 @@ private struct DateFilterSheet: View {
     }
 }
 
-private struct MeetingRow: View {
+struct MeetingRow: View {
     let meeting: Meeting
+    /// Shown with an Archived label, when it turns up in a search.
+    var archived = false
     /// Set on paper: the row becomes a sticky note that fills whole rules.
     var pitch: CGFloat? = nil
 
@@ -669,6 +722,9 @@ private struct MeetingRow: View {
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 4) {
                 Text(meeting.title).font(.headline).lineLimit(2)
+                if archived {
+                    Label("Archived", systemImage: "archivebox").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                }
                 if meeting.status == .done, let n = meeting.notes {
                     if !n.summary.isEmpty {
                         Text(n.summary).font(.caption).foregroundStyle(.secondary).lineLimit(2)

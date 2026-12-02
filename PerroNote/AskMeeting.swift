@@ -19,7 +19,7 @@ enum MeetingAsk {
 
     private static let allSystemPrompt = """
     You answer questions across all of someone's recorded meetings. You get each meeting's title, date, \
-    attendees and drafted notes, and the transcripts of the most recent ones. Answer only from them. If \
+    attendees and drafted notes, and the transcripts of the ones most related to the question or most recent. Answer only from them. If \
     the meetings do not say, say so plainly. Be brief and specific, and always say which meeting (title \
     and date) something came from. Name who said or owns what when the notes show it. Plain text only, \
     no markdown headings. Write COB and EOD for close of business and end of day.
@@ -41,16 +41,45 @@ enum MeetingAsk {
     static func askAll(_ question: String, history: [Turn], meetings: [Meeting]) async throws -> (answer: String, usage: TokenUsage) {
         let sorted = meetings.filter { $0.notes != nil || !($0.transcript ?? "").isEmpty }.sorted { $0.date > $1.date }
         guard !sorted.isEmpty else { throw NotesError.emptyTranscript }
+        // Transcripts that mention what was asked go in first, archived ones included, then the most recent.
+        // The first question of the conversation decides, so follow-ups reuse the same cached text.
+        let topic = history.first(where: \.isUser)?.text ?? question
+        let stop: Set<String> = ["what", "when", "where", "which", "who", "whom", "whose", "why", "how", "that", "this",
+                                 "with", "from", "about", "have", "were", "there", "their", "they", "them", "does",
+                                 "said", "meeting", "meetings", "anyone", "someone", "talk", "talked", "discuss",
+                                 "discussed", "mention", "mentioned", "last", "time", "tell", "find", "give", "list"]
+        let keywords = Set(topic.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+            .filter { $0.count >= 3 && !stop.contains($0) })
+        var transcripts: [UUID: String] = [:]
+        var scores: [UUID: Int] = [:]
+        for m in sorted {
+            let t = m.labeledTranscript
+            guard !t.isEmpty else { continue }
+            transcripts[m.id] = t
+            if !keywords.isEmpty {
+                let lower = t.lowercased()
+                scores[m.id] = keywords.reduce(0) { $0 + lower.components(separatedBy: $1).count - 1 }
+            }
+        }
+        let priority = sorted.enumerated().sorted { a, b in
+            let sa = scores[a.element.id] ?? 0, sb = scores[b.element.id] ?? 0
+            return sa != sb ? sa > sb : a.offset < b.offset
+        }.map(\.element.id)
         var budget = transcriptBudget
+        var included = Set<UUID>()
+        for id in priority {
+            guard let t = transcripts[id], t.count <= budget else { continue }
+            budget -= t.count
+            included.insert(id)
+        }
+
         var context = "Today is \(Date().formatted(date: .complete, time: .omitted)). There are \(sorted.count) meetings, newest first.\n"
         for (i, m) in sorted.enumerated() {
             context += "\n=== Meeting \(i + 1): \(m.title) (\(m.date.formatted(date: .complete, time: .shortened))) ===\n"
             if let tags = m.tags, !tags.isEmpty { context += "Tags: \(tags.joined(separator: ", "))\n" }
             if let names = m.attendeeNames, !names.isEmpty { context += "Attendees: \(names.joined(separator: ", "))\n" }
             if let notes = m.notes { context += notes.markdown(title: m.title, date: m.date) }
-            let transcript = m.labeledTranscript
-            if !transcript.isEmpty, transcript.count <= budget {
-                budget -= transcript.count
+            if included.contains(m.id), let transcript = transcripts[m.id] {
                 context += "\nTranscript:\n\(transcript)\n"
             }
         }
@@ -128,7 +157,7 @@ struct AskMeetingView: View {
                         VStack(alignment: .leading, spacing: 12) {
                             if turns.isEmpty {
                                 Text(meeting == nil
-                                     ? "Ask anything across all your meetings. Answers come from every meeting's notes and the transcripts of recent ones."
+                                     ? "Ask anything across all your meetings. Answers come from every meeting's notes, archived ones too, and the transcripts most related to your question."
                                      : "Ask anything about this meeting. Answers come from the transcript and notes.")
                                     .font(.footnote).foregroundStyle(.secondary)
                                 ForEach(suggestions, id: \.self) { s in
@@ -190,7 +219,7 @@ struct AskMeetingView: View {
                     store.addUsage(meeting.id, result.usage)
                     turns.append(MeetingAsk.Turn(isUser: false, text: result.answer))
                 } else {
-                    let result = try await MeetingAsk.askAll(q, history: history, meetings: store.meetings)
+                    let result = try await MeetingAsk.askAll(q, history: history, meetings: await store.fullMeetings())
                     turns.append(MeetingAsk.Turn(isUser: false, text: result.answer))
                 }
             } catch {
