@@ -14,13 +14,23 @@ enum TagRegistry {
     /// Same colours and the same name-to-colour rule as the website, so an unchosen tag looks alike on both.
     static let palette = ["#FF7A45", "#2f74d0", "#2e9e5b", "#9b51e0", "#e5413a", "#c98a0c", "#0f9ba8", "#d94f97"]
 
+    /// Read once and kept, since every row with tags asks for colours while scrolling.
+    private static var cache: [TagStyle]?
+    private static var colorCache: [String: Color] = [:]
+
     static var all: [TagStyle] {
         get {
-            guard let data = UserDefaults.standard.data(forKey: key),
-                  let list = try? JSONDecoder().decode([TagStyle].self, from: data) else { return [] }
+            if let cache { return cache }
+            let list = UserDefaults.standard.data(forKey: key)
+                .flatMap { try? JSONDecoder().decode([TagStyle].self, from: $0) } ?? []
+            cache = list
             return list
         }
-        set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: key) }
+        set {
+            UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: key)
+            cache = newValue
+            colorCache = [:]
+        }
     }
 
     private static func autoHex(_ name: String) -> String {
@@ -33,7 +43,13 @@ enum TagRegistry {
         all.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }?.color ?? autoHex(name)
     }
 
-    static func color(for name: String) -> Color { Color(hex: hex(for: name)) ?? .accentColor }
+    static func color(for name: String) -> Color {
+        let k = name.lowercased()
+        if let c = colorCache[k] { return c }
+        let c = Color(hex: hex(for: name)) ?? .accentColor
+        colorCache[k] = c
+        return c
+    }
 
     static func isCustom(_ name: String) -> Bool { all.contains { $0.name.caseInsensitiveCompare(name) == .orderedSame } }
 

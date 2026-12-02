@@ -111,8 +111,11 @@ struct ActionItemsView: View {
     /// A plain scrolling stack rather than a List: a List laid out off screen re-measures its rows as it
     /// slides in, which made them jump for a moment after the swipe.
     private var list: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+        // Worked out once per update, and rows are only built as they scroll into view.
+        let groups = self.groups
+        let loose = self.loose
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 18) {
                 FocusCard()
                 if groups.isEmpty && loose.isEmpty {
                     VStack(spacing: 8) {

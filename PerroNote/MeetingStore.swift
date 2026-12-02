@@ -3,7 +3,23 @@ import UIKit
 
 @MainActor
 final class MeetingStore: ObservableObject {
-    @Published private(set) var meetings: [Meeting] = []
+    @Published private(set) var meetings: [Meeting] = [] {
+        didSet { itemMeetings = nil }
+    }
+    /// Which meeting each action item is in, by item id. Built when first needed after the meetings change,
+    /// so looking up an item's meeting doesn't search every meeting (that made long lists slow to scroll).
+    private var itemMeetings: [UUID: Int]?
+
+    private func meetingIndex(forItem id: UUID) -> Int? {
+        if itemMeetings == nil {
+            var index: [UUID: Int] = [:]
+            for (i, m) in meetings.enumerated() {
+                for item in m.notes?.actionItems ?? [] { index[item.id] = i }
+            }
+            itemMeetings = index
+        }
+        return itemMeetings?[id]
+    }
     /// Action items you added yourself, not tied to any meeting.
     @Published private(set) var looseItems: [ActionItem] = []
     /// Today's focus: the action items you pinned for the day, in order. Shared with the website as focus.json.
@@ -123,11 +139,16 @@ final class MeetingStore: ObservableObject {
         if focus.ids.contains(id.uuidString) { setFocus(focus.ids.filter { $0 != id.uuidString }) }
     }
 
-    func actionItem(_ id: UUID) -> ActionItem? { allActionItems.first { $0.id == id } }
+    func actionItem(_ id: UUID) -> ActionItem? {
+        if let i = meetingIndex(forItem: id), meetings.indices.contains(i),
+           let item = meetings[i].notes?.actionItems.first(where: { $0.id == id }) { return item }
+        return looseItems.first { $0.id == id }
+    }
 
     /// The tags an item gets from the meeting it came from. Items you added yourself have none.
     func meetingTags(for id: UUID) -> [String] {
-        meetings.first { $0.notes?.actionItems.contains { $0.id == id } == true }?.tags ?? []
+        guard let i = meetingIndex(forItem: id), meetings.indices.contains(i) else { return [] }
+        return meetings[i].tags ?? []
     }
 
     /// Items with no due date first, then tagged ones, then untagged ones, otherwise in the order they came.
@@ -155,7 +176,12 @@ final class MeetingStore: ObservableObject {
         return tagsFirst(rows.filter { !$0.done }) + tagsFirst(rows.filter(\.done))
     }
 
-    func isPinned(_ id: UUID) -> Bool { focusItems.contains { $0.id == id } }
+    func isPinned(_ id: UUID) -> Bool {
+        let raw = id.uuidString
+        guard focus.ids.contains(where: { $0.caseInsensitiveCompare(raw) == .orderedSame }),
+              let item = actionItem(id) else { return false }
+        return focus.day == TodayFocus.today || !item.done
+    }
 
     func setFocus(_ ids: [String]) {
         focus = TodayFocus(day: TodayFocus.today, ids: ids)
