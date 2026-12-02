@@ -1,0 +1,38 @@
+name: Word list test (temporary)
+
+on:
+  push:
+    branches: [claude/project-thread-7zvy94]
+    paths: ['tools/wordtest/**', '.github/workflows/wordtest.yml']
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_ID: ${{ vars.WORDTEST_RELEASE_ID }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build
+        working-directory: tools/wordtest
+        run: swift build -c release 2>&1 | tail -20
+      - name: Fetch inputs from the private draft release
+        run: |
+          mkdir in out
+          for a in $(gh api repos/${{ github.repository }}/releases/$RELEASE_ID/assets --jq '.[] | "\(.id):\(.name)"'); do
+            gh api -H "Accept: application/octet-stream" repos/${{ github.repository }}/releases/assets/${a%%:*} > "in/${a#*:}"
+          done
+          ls -la in
+      - name: Run (transcripts are written to files only, never to this log)
+        run: |
+          names=$(sed -n 1p in/words.txt); tags=$(sed -n 2p in/words.txt)
+          for f in standup fda; do tools/wordtest/.build/release/wordtest in/$f.m4a "$names" "$tags" out/$f; done
+      - name: Return results to the draft release
+        run: |
+          cd out && zip -qr ../results.zip . && cd ..
+          gh api -X POST "https://uploads.github.com/repos/${{ github.repository }}/releases/$RELEASE_ID/assets?name=results.zip" \
+            -H "Content-Type: application/zip" --input results.zip --jq .name
