@@ -14,7 +14,6 @@ jobs:
     timeout-minutes: 120
     env:
       GH_TOKEN: ${{ github.token }}
-      RELEASE_ID: ${{ vars.WORDTEST_RELEASE_ID }}
     steps:
       - uses: actions/checkout@v5
       - name: Build
@@ -23,14 +22,17 @@ jobs:
       - name: Fetch inputs from the private draft release
         run: |
           mkdir in out
-          for a in $(gh api repos/${{ github.repository }}/releases/$RELEASE_ID/assets --jq '.[] | "\(.id):\(.name)"'); do
-            gh api -H "Accept: application/octet-stream" repos/${{ github.repository }}/releases/assets/${a%%:*} > "in/${a#*:}"
+          RELEASE_ID=$(gh api 'repos/${{ github.repository }}/releases?per_page=100' --jq '[.[] | select(.draft and .tag_name == "wordtest-private")][0].id')
+          echo "RELEASE_ID=$RELEASE_ID" >> "$GITHUB_ENV"
+          IFS=$'\n'; n=0; for a in $(gh api repos/${{ github.repository }}/releases/$RELEASE_ID/assets --jq '.[] | "\(.id):\(.name)"'); do
+            name=$(echo "${a#*:}" | tr A-Z a-z); case "$name" in *.txt) out=words.txt;; *) n=$((n+1)); out=audio$n.${name##*.};; esac
+            gh api -H "Accept: application/octet-stream" repos/${{ github.repository }}/releases/assets/${a%%:*} > "in/$out"
           done
           ls -la in
       - name: Run (transcripts are written to files only, never to this log)
         run: |
           names=$(sed -n 1p in/words.txt); tags=$(sed -n 2p in/words.txt)
-          for f in standup fda; do tools/wordtest/.build/release/wordtest in/$f.m4a "$names" "$tags" out/$f; done
+          for f in in/audio*; do b=$(basename "$f"); tools/wordtest/.build/release/wordtest "$f" "$names" "$tags" "out/${b%.*}"; done
       - name: Return results to the draft release
         run: |
           cd out && zip -qr ../results.zip . && cd ..
