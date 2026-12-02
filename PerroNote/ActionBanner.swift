@@ -48,6 +48,18 @@ enum BannerSettings {
         }
     }
 
+    /// Whether an item belongs to a person picked on the Action items page. Picking yourself counts the
+    /// same owners the banner does ("Me", your first name, your full name), so the two numbers agree.
+    static func owns(_ item: ActionItem, person p: String,
+                     myName: String = UserDefaults.standard.string(forKey: myNameKey) ?? "") -> Bool {
+        let pickedMe = !myName.trimmingCharacters(in: .whitespaces).isEmpty
+            && p.caseInsensitiveCompare(myName.trimmingCharacters(in: .whitespaces)) == .orderedSame
+        return actionOwners(item).contains { owner in
+            isEveryoneOwner(owner) || owner.caseInsensitiveCompare(p) == .orderedSame
+                || (pickedMe && isMe(owner, myName: myName))
+        }
+    }
+
     static func matches(_ item: ActionItem, due: Due, now: Date = Date()) -> Bool {
         guard due != .all else { return true }
         guard let date = item.dueDate else { return false }
