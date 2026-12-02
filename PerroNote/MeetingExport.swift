@@ -95,7 +95,7 @@ enum MeetingExport {
             .replacingOccurrences(of: "\n", with: "<br>")
     }
 
-    private static let font = "Calibri, 'Segoe UI', Arial, sans-serif"
+    private static let font = "Arial, Helvetica, sans-serif"
     private static let ink = "#201f1e"
     private static let muted = "#605e5c"
     private static let blue = "#0f6cbd"

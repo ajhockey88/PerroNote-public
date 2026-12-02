@@ -297,7 +297,7 @@ enum CallReviewExport {
         case .fair: color = "#c27c00"
         case .poor: color = "#d93a3a"
         }
-        var h = "<div style=\"font-family:Calibri,Arial,sans-serif;font-size:14px;color:#201F1E\">"
+        var h = "<div style=\"font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#201F1E\">"
         h += "<h2 style=\"margin:0 0 4px\">Call review: \(esc(meeting.title))</h2>"
         h += "<div style=\"color:#605E5C;font-size:12px;margin-bottom:12px\">\(esc(meeting.date.formatted(date: .long, time: .shortened))) \u{00B7} \(formatDuration(meeting.duration)) \u{00B7} \(esc(review.processName))</div>"
         if let info = review.callerInfo { h += "<p style=\"margin:0 0 10px\">\(esc(info))</p>" }
