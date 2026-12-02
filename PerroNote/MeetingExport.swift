@@ -9,15 +9,8 @@ enum MeetingExport {
         let lines = (meeting.hasVoices ? meeting.lines : meeting.timeline) ?? []
         var header = "\(meeting.title)\n\(meeting.date.formatted(date: .long, time: .shortened))\n\n"
         let summary = (meeting.notes?.summary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        header += "Meeting summary: \(summary.isEmpty ? "No notes yet." : summary)\n\n"
-        var attendees: [String] = []
-        let named = (meeting.notes?.attendees ?? []).isEmpty
-            ? (meeting.attendeeNames ?? []) + (meeting.voices ?? []).compactMap(\.name)
-            : (meeting.notes?.attendees ?? [])
-        for name in named.map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) }) where !name.isEmpty
-            && !attendees.contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
-            attendees.append(name)
-        }
+        if !summary.isEmpty { header += "Meeting summary: \(summary)\n\n" }
+        let attendees = attendeeList(meeting)
         header += "Attendees: \(attendees.isEmpty ? "Not recorded" : attendees.joined(separator: ", "))\n\n"
         header += "Transcript\n\n"
         guard !lines.isEmpty else { return header + (meeting.transcript ?? "") + "\n" }
@@ -26,6 +19,57 @@ enum MeetingExport {
             return "[\(formatDuration(line.start))]\(who) \(line.text.trimmingCharacters(in: .whitespacesAndNewlines))"
         }.joined(separator: "\n\n")
         return header + body + "\n"
+    }
+
+    /// Who was there: the notes' attendees, or else the names given and the names guessed for each voice.
+    static func attendeeList(_ meeting: Meeting) -> [String] {
+        var attendees: [String] = []
+        let named = (meeting.notes?.attendees ?? []).isEmpty
+            ? (meeting.attendeeNames ?? []) + (meeting.voices ?? []).compactMap { $0.name ?? $0.suggestedName ?? $0.mentionedName }
+            : (meeting.notes?.attendees ?? [])
+        for name in named.map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) }) where !name.isEmpty
+            && !attendees.contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
+            attendees.append(name)
+        }
+        return attendees
+    }
+
+    static func transcriptSubject(_ meeting: Meeting) -> String {
+        "Transcript: \(meeting.title) (\(meeting.date.formatted(date: .abbreviated, time: .omitted)))"
+    }
+
+    /// The transcript as an email body: title, date, who was there, then each turn with its time and speaker.
+    static func transcriptHTML(for meeting: Meeting) -> String {
+        let lines = ((meeting.hasVoices ? meeting.lines : meeting.timeline) ?? [])
+            .filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let attendees = attendeeList(meeting)
+        var rows = ""
+        if lines.isEmpty {
+            rows = "<p style=\"margin:0 0 10px 0;\">\(esc(meeting.transcript ?? ""))</p>"
+        } else {
+            for line in lines {
+                let who = (meeting.hasVoices && line.speaker != nil) ? "<b>\(esc(meeting.label(for: line.speaker)))</b> " : ""
+                rows += """
+                <p style="margin:0 0 10px 0;"><span style="color:\(muted);">[\(formatDuration(line.start))]</span> \
+                \(who)\(esc(line.text.trimmingCharacters(in: .whitespacesAndNewlines)))</p>
+                """
+            }
+        }
+        return """
+        <!DOCTYPE html>
+        <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+        <body style="margin:0;padding:0;background-color:#ffffff;">
+        <div style="max-width:640px;font-family:\(font);font-size:11pt;line-height:1.4;color:\(ink);">
+        <div style="font-size:20pt;font-weight:bold;padding:0 0 4px 0;">\(esc(meeting.title))</div>
+        <div style="font-size:10pt;color:\(muted);padding:0 0 8px 0;">\
+        \(esc(meeting.date.formatted(date: .complete, time: .shortened))) &nbsp;|&nbsp; \(formatDuration(meeting.duration))</div>
+        <div style="padding:20px 0 6px 0;font-size:13pt;font-weight:bold;color:\(blue);border-bottom:1px solid \(rule);">Attendees</div>
+        <div style="padding:8px 0 0 0;">\(esc(attendees.isEmpty ? "Not recorded" : attendees.joined(separator: ", ")))</div>
+        <div style="padding:20px 0 6px 0;margin-bottom:10px;font-size:13pt;font-weight:bold;color:\(blue);border-bottom:1px solid \(rule);">Transcript</div>
+        \(rows)
+        <div style="padding:10px 0 0 0;font-size:10pt;color:\(muted);">No notes were written for this meeting. The transcript is also attached as a text file.</div>
+        </div></body></html>
+        """
     }
 
     /// The transcript as a .txt attachment for Send to Outlook, or nothing when the meeting has no transcript.
@@ -51,7 +95,7 @@ enum MeetingExport {
             .replacingOccurrences(of: "\n", with: "<br>")
     }
 
-    private static let font = "Calibri, 'Segoe UI', Arial, sans-serif"
+    private static let font = "Arial, Helvetica, sans-serif"
     private static let ink = "#201f1e"
     private static let muted = "#605e5c"
     private static let blue = "#0f6cbd"
