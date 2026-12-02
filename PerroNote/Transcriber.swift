@@ -47,12 +47,21 @@ enum Transcriber {
     /// 1 = Apple's built-in recognizer. 0 meant Parakeet v2 before 1.7 (37), so existing users move to Ultra.
     static let engineKey = "transcription-engine"
 
-    static func transcribe(fileURL: URL) async throws -> TranscriptionResult {
+    /// Words to listen for while this task transcribes, as hints for Apple's recognizer.
+    @TaskLocal private static var hints: [String] = []
+
+    static func transcribe(fileURL: URL, vocabulary: [Vocabulary.Word] = []) async throws -> TranscriptionResult {
+        try await $hints.withValue(vocabulary.map(\.text)) {
+            try await transcribeNow(fileURL: fileURL, vocabulary: vocabulary)
+        }
+    }
+
+    private static func transcribeNow(fileURL: URL, vocabulary: [Vocabulary.Word]) async throws -> TranscriptionResult {
         let engine = UserDefaults.standard.integer(forKey: engineKey)
         // Ultra falls back to v2 if it cannot run; either falls back to Apple's recognizer.
         let versions: [AsrModelVersion] = engine == 0 ? [.ultra, .v2] : engine == 2 ? [.v2] : []
         for version in versions {
-            if var better = try? await ParakeetTranscriber.transcribe(fileURL: fileURL, version: version),
+            if var better = try? await ParakeetTranscriber.transcribe(fileURL: fileURL, version: version, vocabulary: vocabulary),
                better.words.count >= 5 {
                 let energy = (try? loudness(fileURL)) ?? []
                 better.gaps = findGaps(energy: energy, words: better.words)
@@ -148,7 +157,7 @@ enum Transcriber {
         request.shouldReportPartialResults = false
         request.requiresOnDeviceRecognition = onDevice
         request.addsPunctuation = true
-        request.contextualStrings = Array(Vocabulary.terms.prefix(100))
+        request.contextualStrings = Array((hints.isEmpty ? Vocabulary.terms : hints).prefix(100))
 
         return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<TranscriptionResult, Error>) in
             var finished = false

@@ -285,6 +285,8 @@ struct Meeting: Codable, Identifiable, Hashable {
     var callReview: CallReview?
     /// The name of the audio file this meeting was imported from, without its extension.
     var sourceName: String?
+    /// Words changed after transcription, newest last.
+    var wordFixes: [WordFix]?
 
     /// Whether this person was in the meeting: listed, named for a voice, or named by the notes.
     func includes(_ person: String) -> Bool {
@@ -391,16 +393,97 @@ extension Meeting {
 }
 
 /// Names, acronyms and product words you set in Settings, so speech recognition and the notes spell them right.
+/// Parakeet listens for them with a small extra model on the phone; Apple's recognizer and Claude get them as hints.
 enum Vocabulary {
+    /// Before 1.7 (41): one text field, one term per line or comma. Read once into `wordsKey`.
     static let key = "custom-vocabulary"
+    static let wordsKey = "vocabulary-words"
+    static let useNamesKey = "vocabulary-use-names"
+    static let useTagsKey = "vocabulary-use-tags"
+    /// Claude fixes single misheard words in the same request that finds names.
+    static let claudeFixesKey = "vocabulary-claude-fixes"
 
-    /// One term per line or comma, blanks and repeats dropped.
-    static var terms: [String] {
-        let raw = UserDefaults.standard.string(forKey: key) ?? ""
-        var seen = Set<String>()
-        return raw.split { $0 == "\n" || $0 == "," }
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
+    struct Word: Codable, Identifiable, Hashable {
+        var id = UUID()
+        var text: String
+        /// Ways speech recognition tends to write it ("in tune" for Intune).
+        var aliases: [String] = []
+    }
+
+    static var words: [Word] {
+        get {
+            let defaults = UserDefaults.standard
+            if let data = defaults.data(forKey: wordsKey),
+               let decoded = try? JSONDecoder().decode([Word].self, from: data) { return decoded }
+            let raw = defaults.string(forKey: key) ?? ""
+            var seen = Set<String>()
+            return raw.split { $0 == "\n" || $0 == "," }
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
+                .map { Word(text: $0) }
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) { UserDefaults.standard.set(data, forKey: wordsKey) }
+        }
+    }
+
+    /// The words you typed, for hints to Apple's recognizer and to Claude.
+    static var terms: [String] { words.map(\.text) }
+
+    static var usesNames: Bool { UserDefaults.standard.object(forKey: useNamesKey) as? Bool ?? true }
+    static var usesTags: Bool { UserDefaults.standard.object(forKey: useTagsKey) as? Bool ?? true }
+    static var claudeFixes: Bool { UserDefaults.standard.bool(forKey: claudeFixesKey) }
+
+    /// Adds a word, or a spelling it is heard as to a word already in the list.
+    static func add(_ text: String, heardAs: String? = nil) {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        let alias = heardAs?.trimmingCharacters(in: .whitespacesAndNewlines)
+        var list = words
+        if let i = list.firstIndex(where: { $0.text.caseInsensitiveCompare(text) == .orderedSame }) {
+            if let alias, !alias.isEmpty, alias.caseInsensitiveCompare(text) != .orderedSame,
+               !list[i].aliases.contains(where: { $0.caseInsensitiveCompare(alias) == .orderedSame }) {
+                list[i].aliases.append(alias)
+            }
+        } else {
+            var word = Word(text: text)
+            if let alias, !alias.isEmpty, alias.caseInsensitiveCompare(text) != .orderedSame { word.aliases = [alias] }
+            list.append(word)
+        }
+        words = list
+    }
+}
+
+/// A word in a transcript changed after transcription, by Claude or by hand, so it can be shown and undone.
+struct WordFix: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var heard: String
+    var fixed: String
+    var byClaude: Bool
+}
+
+/// Whole-word, case-insensitive find and replace for transcript text.
+enum WordReplace {
+    static func pattern(_ phrase: String) -> NSRegularExpression? {
+        let escaped = NSRegularExpression.escapedPattern(for: phrase.trimmingCharacters(in: .whitespaces))
+            .replacingOccurrences(of: " ", with: "\\s+")
+        guard !escaped.isEmpty else { return nil }
+        return try? NSRegularExpression(pattern: "(?<![\\p{L}\\p{N}])" + escaped + "(?![\\p{L}\\p{N}])",
+                                        options: [.caseInsensitive])
+    }
+
+    static func replace(_ phrase: String, with replacement: String, in text: String) -> (text: String, count: Int) {
+        guard let re = pattern(phrase) else { return (text, 0) }
+        let range = NSRange(text.startIndex..., in: text)
+        let count = re.numberOfMatches(in: text, range: range)
+        guard count > 0 else { return (text, 0) }
+        let template = NSRegularExpression.escapedTemplate(for: replacement)
+        return (re.stringByReplacingMatches(in: text, range: range, withTemplate: template), count)
+    }
+
+    static func ranges(of phrase: String, in text: String) -> [Range<String.Index>] {
+        guard let re = pattern(phrase) else { return [] }
+        return re.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { Range($0.range, in: text) }
     }
 }
 

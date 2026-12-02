@@ -38,6 +38,8 @@ struct FoundNames {
     var title: String?
     /// Name by voice id ("2" for Speaker 2).
     var names: [String: String]
+    /// Misheard words to swap, when asked for.
+    var fixes: [(heard: String, fixed: String)] = []
     var usage: [String: Any]?
 }
 
@@ -55,6 +57,15 @@ enum NameFinder {
     on by name right before or after speaking). Leave a speaker out when it is not clear. Never give two \
     speakers the same name. Labels that are already real names need no entry.
     - title: a short title for the meeting, 2 to 6 words, from its main subject.
+    """
+
+    private static let fixPrompt = """
+
+    - word_fixes: only when asked. Words speech recognition clearly misheard, where the context makes the right \
+    word certain: a listed name or term written as something that sounds alike ("in tune" for Intune), or a \
+    product, company or person's name spelled wrong. Give the exact words as they appear in the transcript and \
+    the correction. Fix single words or short names only, never rephrase, never fix grammar, filler words or \
+    style, and leave out anything you are not sure of. Most transcripts need few fixes or none.
     """
 
     private static let tool: [String: Any] = [
@@ -80,23 +91,46 @@ enum NameFinder {
         ],
     ]
 
-    static func find(in meeting: Meeting) async throws -> FoundNames {
+    private static var fixProperty: [String: Any] {
+        [
+            "type": "array",
+            "items": [
+                "type": "object",
+                "properties": [
+                    "heard": ["type": "string", "description": "The words exactly as written in the transcript"],
+                    "fixed": ["type": "string"],
+                ],
+                "required": ["heard", "fixed"],
+            ],
+        ]
+    }
+
+    static func find(in meeting: Meeting, fixWords: Bool = false, vocabulary: [String]? = nil) async throws -> FoundNames {
         guard let key = Keychain.get(NotesGenerator.apiKeyName), !key.isEmpty else { throw NotesError.missingKey }
         let text = meeting.timedTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw NotesError.emptyTranscript }
         var message = ""
-        let vocabulary = Vocabulary.terms
+        let vocabulary = Array((vocabulary ?? Vocabulary.terms).prefix(200))
         if !vocabulary.isEmpty {
             message += "Names and terms that may come up, spelled correctly: \(vocabulary.joined(separator: ", "))\n\n"
         }
+        if fixWords { message += "Also list word_fixes.\n\n" }
         message += "Transcript:\n\(text)"
+
+        var tool = Self.tool
+        if fixWords, var schema = tool["input_schema"] as? [String: Any],
+           var properties = schema["properties"] as? [String: Any] {
+            properties["word_fixes"] = fixProperty
+            schema["properties"] = properties
+            tool["input_schema"] = schema
+        }
 
         let body: [String: Any] = [
             "model": model,
             "max_tokens": 4000,
             "stream": true,
             "output_config": ["effort": "low"],
-            "system": systemPrompt,
+            "system": fixWords ? systemPrompt + fixPrompt : systemPrompt,
             "tools": [tool],
             "tool_choice": ["type": "auto"],
             "messages": [["role": "user", "content": message]],
@@ -115,8 +149,17 @@ enum NameFinder {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if !id.isEmpty { names[id] = name }
         }
+        var fixes: [(heard: String, fixed: String)] = []
+        for raw in input["word_fixes"] as? [[String: Any]] ?? [] {
+            guard let heard = (raw["heard"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  let fixed = (raw["fixed"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !heard.isEmpty, !fixed.isEmpty, heard != fixed,
+                  heard.split(separator: " ").count <= 4, fixed.split(separator: " ").count <= 4,
+                  !WordReplace.ranges(of: heard, in: text).isEmpty else { continue }
+            fixes.append((heard, fixed))
+        }
         let title = (input["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return FoundNames(title: (title?.isEmpty ?? true) ? nil : title, names: names,
+        return FoundNames(title: (title?.isEmpty ?? true) ? nil : title, names: names, fixes: fixes,
                           usage: json["usage"] as? [String: Any])
     }
 }

@@ -179,7 +179,9 @@ struct MeetingListView: View {
     }
 
     private var mainPage: some View {
-        VStack(spacing: 0) {
+        // Filtered and grouped once per update, not once for each place that asks.
+        let groups = self.groups
+        return VStack(spacing: 0) {
             if paper { paperHeader } else { header }
             if showBanner && ActionBanner.hasItems(store) {
                 ActionBanner { showPage(actions: true) }
@@ -196,7 +198,7 @@ struct MeetingListView: View {
                     tagChips
                 }
             }
-            if paper && !visible.isEmpty { paperList } else { content }
+            if paper && !groups.isEmpty { paperList(groups) } else { content(groups) }
         }
         .background {
             // Reaches under the status bar and the home indicator, so no white bands show in Light.
@@ -410,7 +412,7 @@ struct MeetingListView: View {
     private var paperRule: some View { Color(uiColor: Paper.rule).frame(height: 1) }
 
     /// Each meeting is its own sticky note, with its day and time in the margin and the pad's rules running behind.
-    private var paperList: some View {
+    private func paperList(_ groups: [(day: Date, meetings: [Meeting])]) -> some View {
         GeometryReader { geo in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
@@ -448,7 +450,7 @@ struct MeetingListView: View {
         .buttonStyle(.plain)
     }
 
-    @ViewBuilder private var content: some View {
+    @ViewBuilder private func content(_ groups: [(day: Date, meetings: [Meeting])]) -> some View {
         if store.meetings.isEmpty {
             VStack(spacing: 10) {
                 Spacer()
@@ -465,7 +467,7 @@ struct MeetingListView: View {
                 Spacer()
             }
             .frame(maxWidth: .infinity)
-        } else if visible.isEmpty {
+        } else if groups.isEmpty {
             placeholder(icon: "magnifyingglass", title: "No matches",
                         text: "Nothing fits the current search, date and tag filter.")
         } else {

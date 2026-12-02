@@ -3,7 +3,23 @@ import UIKit
 
 @MainActor
 final class MeetingStore: ObservableObject {
-    @Published private(set) var meetings: [Meeting] = []
+    @Published private(set) var meetings: [Meeting] = [] {
+        didSet { itemMeetings = nil }
+    }
+    /// Which meeting each action item is in, by item id. Built when first needed after the meetings change,
+    /// so looking up an item's meeting doesn't search every meeting (that made long lists slow to scroll).
+    private var itemMeetings: [UUID: Int]?
+
+    private func meetingIndex(forItem id: UUID) -> Int? {
+        if itemMeetings == nil {
+            var index: [UUID: Int] = [:]
+            for (i, m) in meetings.enumerated() {
+                for item in m.notes?.actionItems ?? [] { index[item.id] = i }
+            }
+            itemMeetings = index
+        }
+        return itemMeetings?[id]
+    }
     /// Action items you added yourself, not tied to any meeting.
     @Published private(set) var looseItems: [ActionItem] = []
     /// Today's focus: the action items you pinned for the day, in order. Shared with the website as focus.json.
@@ -123,11 +139,16 @@ final class MeetingStore: ObservableObject {
         if focus.ids.contains(id.uuidString) { setFocus(focus.ids.filter { $0 != id.uuidString }) }
     }
 
-    func actionItem(_ id: UUID) -> ActionItem? { allActionItems.first { $0.id == id } }
+    func actionItem(_ id: UUID) -> ActionItem? {
+        if let i = meetingIndex(forItem: id), meetings.indices.contains(i),
+           let item = meetings[i].notes?.actionItems.first(where: { $0.id == id }) { return item }
+        return looseItems.first { $0.id == id }
+    }
 
     /// The tags an item gets from the meeting it came from. Items you added yourself have none.
     func meetingTags(for id: UUID) -> [String] {
-        meetings.first { $0.notes?.actionItems.contains { $0.id == id } == true }?.tags ?? []
+        guard let i = meetingIndex(forItem: id), meetings.indices.contains(i) else { return [] }
+        return meetings[i].tags ?? []
     }
 
     /// Items with no due date first, then tagged ones, then untagged ones, otherwise in the order they came.
@@ -155,7 +176,12 @@ final class MeetingStore: ObservableObject {
         return tagsFirst(rows.filter { !$0.done }) + tagsFirst(rows.filter(\.done))
     }
 
-    func isPinned(_ id: UUID) -> Bool { focusItems.contains { $0.id == id } }
+    func isPinned(_ id: UUID) -> Bool {
+        let raw = id.uuidString
+        guard focus.ids.contains(where: { $0.caseInsensitiveCompare(raw) == .orderedSame }),
+              let item = actionItem(id) else { return false }
+        return focus.day == TodayFocus.today || !item.done
+    }
 
     func setFocus(_ ids: [String]) {
         focus = TodayFocus(day: TodayFocus.today, ids: ids)
@@ -381,7 +407,7 @@ final class MeetingStore: ObservableObject {
             let fileURL = Self.audioURL(for: m.audioFile)
             let transcription: TranscriptionResult
             do {
-                transcription = try await Transcriber.transcribe(fileURL: fileURL)
+                transcription = try await Transcriber.transcribe(fileURL: fileURL, vocabulary: listeningWords())
             } catch {
                 update(id) { $0.status = .failed; $0.errorMessage = error.localizedDescription }
                 return
@@ -445,6 +471,8 @@ final class MeetingStore: ObservableObject {
             return
         }
 
+        // Fixing misheard words first lets the notes read the corrected transcript.
+        if Vocabulary.claudeFixes { await findNames(id) }
         guard let current = meeting(id) else { return }
         update(id) { $0.status = .generating; $0.errorMessage = nil }
         let notesModel = model ?? NotesGenerator.model
@@ -489,11 +517,14 @@ final class MeetingStore: ObservableObject {
         guard AfterMeeting.findsNames, let m = meeting(id),
               !(Keychain.get(NotesGenerator.apiKeyName) ?? "").isEmpty else { return }
         let needsNames = m.hasVoices && (m.voices ?? []).contains { $0.name == nil && $0.suggestedName == nil }
-        guard needsNames || !m.titleEdited else { return }
+        let fixes = Vocabulary.claudeFixes && !(m.wordFixes ?? []).contains { $0.byClaude }
+        guard needsNames || !m.titleEdited || fixes else { return }
         update(id) { $0.status = .diarizing }
-        guard let found = try? await NameFinder.find(in: m) else { return }
+        guard let found = try? await NameFinder.find(in: m, fixWords: fixes,
+                                                    vocabulary: listeningWords().map(\.text)) else { return }
         update(id) {
             $0.usage = ($0.usage ?? []) + [TokenUsage(kind: .names, model: NameFinder.model, json: found.usage)]
+            for fix in found.fixes { Self.replace(fix.heard, with: fix.fixed, in: &$0, byClaude: true) }
             if var voices = $0.voices {
                 for i in voices.indices where voices[i].name == nil && voices[i].suggestedName == nil {
                     if let name = found.names[voices[i].id] { voices[i].mentionedName = name }
@@ -502,6 +533,95 @@ final class MeetingStore: ObservableObject {
             }
             if !$0.titleEdited, let title = found.title { $0.title = title }
         }
+    }
+
+    /// The words Parakeet listens for: the list in Settings, then people's names and tags when those are on.
+    /// Terms under three letters are left out, since the listener can't tell them apart reliably.
+    func listeningWords() -> [Vocabulary.Word] {
+        var seen = Set<String>()
+        var out: [Vocabulary.Word] = []
+        func add(_ word: Vocabulary.Word) {
+            let text = word.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard text.count >= 3, !MeetingNotes.isSpeakerLabel(text), seen.insert(text.lowercased()).inserted else { return }
+            out.append(Vocabulary.Word(text: text, aliases: word.aliases))
+        }
+        Vocabulary.words.forEach(add)
+        if Vocabulary.usesNames {
+            for person in people?.people ?? [] { add(Vocabulary.Word(text: person.name, aliases: person.aliases ?? [])) }
+            for m in meetings.prefix(200) {
+                for name in m.attendeeNames ?? [] { add(Vocabulary.Word(text: name)) }
+                for v in m.voices ?? [] { if let n = v.name { add(Vocabulary.Word(text: n)) } }
+            }
+        }
+        if Vocabulary.usesTags { allTags.forEach { add(Vocabulary.Word(text: $0)) } }
+        return Array(out.prefix(200))
+    }
+
+    /// How many names the word list picks up from people and meetings, for Settings.
+    var listeningNameCount: Int {
+        var seen = Set<String>()
+        for person in people?.people ?? [] { seen.insert(person.name.lowercased()) }
+        for m in meetings.prefix(200) {
+            for name in m.attendeeNames ?? [] { seen.insert(name.lowercased()) }
+            for v in m.voices ?? [] { if let n = v.name { seen.insert(n.lowercased()) } }
+        }
+        return seen.filter { $0.count >= 3 }.count
+    }
+
+    /// Swaps a word or phrase in a meeting's transcript, everywhere or in one line, and remembers it for undo.
+    /// Returns how many places changed.
+    @discardableResult
+    func correct(_ id: UUID, heard: String, fixed: String, line: UUID? = nil) -> Int {
+        var changed = 0
+        update(id) { changed = Self.replace(heard, with: fixed, in: &$0, onlyLine: line, byClaude: false) }
+        return changed
+    }
+
+    /// Puts a fixed word back to what was heard, and forgets the fix.
+    func undo(_ id: UUID, fix: WordFix) {
+        update(id) {
+            Self.replace(fix.fixed, with: fix.heard, in: &$0, record: false)
+            $0.wordFixes?.removeAll { $0.id == fix.id }
+        }
+    }
+
+    @discardableResult
+    private static func replace(_ heard: String, with fixed: String, in m: inout Meeting, onlyLine: UUID? = nil,
+                                byClaude: Bool = false, record: Bool = true) -> Int {
+        let heard = heard.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fixed = fixed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !heard.isEmpty, !fixed.isEmpty, heard != fixed else { return 0 }
+        // The transcript is kept twice: lines by voice and timed chunks. Count changes in the one on screen.
+        let primaryIsLines = m.hasVoices
+        var count = 0
+        func fix(_ lines: inout [TranscriptLine]?, primary: Bool, span: TranscriptLine?) {
+            guard var list = lines else { return }
+            for i in list.indices {
+                if let span {
+                    if primary { guard list[i].id == span.id else { continue } }
+                    else { guard list[i].end > span.start && list[i].start < span.end else { continue } }
+                }
+                let r = WordReplace.replace(heard, with: fixed, in: list[i].text)
+                if r.count > 0 {
+                    list[i].text = r.text
+                    if primary { count += r.count }
+                }
+            }
+            lines = list
+        }
+        let span = onlyLine.flatMap { id in (primaryIsLines ? m.lines : m.timeline)?.first { $0.id == id } }
+        if onlyLine != nil && span == nil { return 0 }
+        fix(&m.lines, primary: primaryIsLines, span: span)
+        fix(&m.timeline, primary: !primaryIsLines, span: span)
+        if span == nil, let t = m.transcript {
+            let r = WordReplace.replace(heard, with: fixed, in: t)
+            m.transcript = r.text
+            if (primaryIsLines ? m.lines : m.timeline) == nil { count += r.count }
+        }
+        if record, count > 0 {
+            m.wordFixes = (m.wordFixes ?? []) + [WordFix(heard: heard, fixed: fixed, byClaude: byClaude)]
+        }
+        return count
     }
 
     /// Saves who is who, remembers the voices, and puts the real names into the notes.
