@@ -21,7 +21,11 @@ struct SettingsView: View {
     @State private var refreshingModels = false
     @State private var modelsMessage: String?
     @State private var accounts = OutlookSettings.accounts
-    @AppStorage(Vocabulary.key) private var vocabulary = ""
+    @State private var vocabWords = Vocabulary.words
+    @State private var editingWord: Vocabulary.Word?
+    @AppStorage(Vocabulary.useNamesKey) private var vocabNames = true
+    @AppStorage(Vocabulary.useTagsKey) private var vocabTags = true
+    @AppStorage(Vocabulary.claudeFixesKey) private var claudeFixes = false
     @AppStorage(BannerSettings.showKey) private var showBanner = true
     @AppStorage(BannerSettings.dueKey) private var bannerDue = BannerSettings.Due.all.rawValue
     @AppStorage(BannerSettings.peopleKey) private var bannerPeople = ""
@@ -122,13 +126,62 @@ struct SettingsView: View {
             }
 
             Section {
-                TextField("Morgan, Kubernetes, Q3 OKRs", text: $vocabulary, axis: .vertical)
-                    .lineLimit(3...8)
-                    .autocorrectionDisabled()
+                Toggle(isOn: $vocabNames) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Use attendee and speaker names")
+                        Text("\(store.listeningNameCount) names from meetings and saved voices")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Toggle(isOn: $vocabTags) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Use tag names")
+                        if !store.allTags.isEmpty {
+                            Text(store.allTags.prefix(3).joined(separator: ", ") + (store.allTags.count > 3 ? "…" : ""))
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                }
+                ForEach(vocabWords) { word in
+                    Button { editingWord = word } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(word.text).foregroundStyle(.primary)
+                                if !word.aliases.isEmpty {
+                                    Text("also heard as: " + word.aliases.joined(separator: ", "))
+                                        .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                                }
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                        }
+                    }
+                }
+                .onDelete { offsets in
+                    vocabWords.remove(atOffsets: offsets)
+                    Vocabulary.words = vocabWords
+                }
+                Button { editingWord = Vocabulary.Word(text: "") } label: {
+                    Label("Add a word or name", systemImage: "plus")
+                }
             } header: {
-                Text("Custom vocabulary")
+                Text("Words to listen for")
             } footer: {
-                Text("Names, acronyms and product words that come up in your meetings, one per line or separated by commas. Speech recognition listens for them and the notes use these spellings.")
+                Text("Names, products and jargon that come up in your meetings. With Parakeet, a small extra model listens for them on the phone (it downloads once) and fixes them where they were heard as something that sounds alike. Claude uses these spellings too. Works best with up to about 100 words. Swipe to delete.")
+            }
+
+            Section {
+                Toggle(isOn: $claudeFixes) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Fix misheard words")
+                        Text("Done in the same Haiku request that finds names").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                LabeledContent("Cost", value: "about $0.002 per hour")
+            } header: {
+                Text("Clean-up with Claude")
+            } footer: {
+                Text("Claude reads the transcript and suggests word fixes only, like “in tune” to “Intune” when the meeting is about laptops. It never rewrites sentences. Fixed words are shown in green in the transcript: tap one to see what was heard and undo it. The transcript leaves the phone for this step, as it already does for names and notes.")
             }
 
             Section {
@@ -159,6 +212,17 @@ struct SettingsView: View {
                 Button("Cancel", role: .cancel) {}
             }
         }
+        .sheet(item: $editingWord) { word in
+            VocabularyWordEditor(word: word) { saved in
+                if let saved {
+                    if let i = vocabWords.firstIndex(where: { $0.id == saved.id }) { vocabWords[i] = saved } else { vocabWords.append(saved) }
+                } else {
+                    vocabWords.removeAll { $0.id == word.id }
+                }
+                Vocabulary.words = vocabWords
+            }
+        }
+        .onAppear { vocabWords = Vocabulary.words }
         .navigationTitle("Recording and transcription")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -590,5 +654,68 @@ private struct SettingsRow: View {
                 .frame(width: 28, height: 28)
                 .background(color, in: RoundedRectangle(cornerRadius: 7))
         }
+    }
+}
+
+/// Adds or edits one word to listen for, with the ways it tends to be misheard.
+struct VocabularyWordEditor: View {
+    let word: Vocabulary.Word
+    /// The saved word, or nil when it was deleted.
+    let done: (Vocabulary.Word?) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @State private var aliases = ""
+
+    private var isNew: Bool { word.text.isEmpty }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("ServiceNow", text: $text).autocorrectionDisabled()
+                } header: {
+                    Text("Word or name")
+                } footer: {
+                    Text("Spelled the way it should appear in transcripts and notes.")
+                }
+                Section {
+                    TextField("service now, servus now", text: $aliases, axis: .vertical)
+                        .lineLimit(2...5)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                } header: {
+                    Text("Also heard as")
+                } footer: {
+                    Text("Optional. How the transcript tends to get it wrong, separated by commas. These are swapped for the right spelling when the audio matches.")
+                }
+                if !isNew {
+                    Section {
+                        Button("Delete", role: .destructive) { done(nil); dismiss() }
+                    }
+                }
+            }
+            .navigationTitle(isNew ? "Add a word" : "Edit word")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        var saved = word
+                        saved.text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        saved.aliases = aliases.split(separator: ",")
+                            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                            .filter { !$0.isEmpty }
+                        done(saved)
+                        dismiss()
+                    }
+                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .onAppear {
+                text = word.text
+                aliases = word.aliases.joined(separator: ", ")
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }

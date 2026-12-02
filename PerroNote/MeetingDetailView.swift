@@ -1066,6 +1066,9 @@ struct TranscriptScreen: View {
     @PaperPitch private var pitch
     @State private var headerHeight: CGFloat = 0
     @State private var viewHeight: CGFloat = 0
+    /// The word tapped to correct it, or to see and undo Claude's fix.
+    @State private var tapped: TappedWord?
+    @State private var toast: String?
 
     private var paper: Bool { appearance == AppAppearance.paper.rawValue }
     private var rp: CGFloat { paper ? pitch : 0 }
@@ -1138,6 +1141,76 @@ struct TranscriptScreen: View {
             Text(shareError ?? "")
         }
         .onDisappear { player.stop() }
+        .sheet(item: $tapped) { word in
+            CorrectWordSheet(word: word) { action in
+                guard let meeting = store.meeting(id) else { return }
+                switch action {
+                case let .correct(heard, fixed, everywhere, remember):
+                    let n = store.correct(id, heard: heard, fixed: fixed, line: everywhere ? nil : word.lineID)
+                    if remember { Vocabulary.add(fixed, heardAs: heard) }
+                    toast = n == 0 ? "“\(heard)” wasn't found" : "Corrected \(n == 1 ? "1 place" : "\(n) places")" + (remember ? ", added to Words to listen for" : "")
+                case let .undo(fix):
+                    store.undo(id, fix: fix)
+                    toast = "Put back “\(fix.heard)”"
+                case .play:
+                    playingLine = word.lineID
+                    player.play(url: MeetingStore.audioURL(for: meeting.audioFile), from: word.start)
+                }
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if let toast {
+                Text(toast)
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(.bottom, 24)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .task {
+                        try? await Task.sleep(nanoseconds: 2_500_000_000)
+                        withAnimation { self.toast = nil }
+                    }
+            }
+        }
+        .animation(.default, value: toast)
+    }
+
+    /// A line's text with Claude's fixes in green and every word tappable.
+    private func lineText(_ meeting: Meeting, _ line: TranscriptLine) -> AttributedString {
+        let text = line.text
+        var attributed = terms.isEmpty ? AttributedString(text) : TranscriptSearch.highlight(text, terms)
+        var fixed: [(range: Range<String.Index>, fix: WordFix)] = []
+        for fix in (meeting.wordFixes ?? []) where fix.byClaude {
+            for r in WordReplace.ranges(of: fix.fixed, in: text) {
+                fixed.append((r, fix))
+                if let ar = Range(r, in: attributed) { attributed[ar].backgroundColor = .green.opacity(0.25) }
+            }
+        }
+        guard !meeting.isBusy, let words = try? NSRegularExpression(pattern: "\\S+") else { return attributed }
+        for (k, match) in words.matches(in: text, range: NSRange(text.startIndex..., in: text)).enumerated() {
+            guard let r = Range(match.range, in: text), let ar = Range(r, in: attributed) else { continue }
+            var url = "perronote-word://tap?line=\(line.id.uuidString)&i=\(k)"
+            if let hit = fixed.first(where: { $0.range.overlaps(r) }) { url += "&fix=\(hit.fix.id.uuidString)" }
+            attributed[ar].link = URL(string: url)
+        }
+        return attributed
+    }
+
+    private func tapWord(_ url: URL, meeting: Meeting) {
+        guard url.scheme == "perronote-word",
+              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+              let lineID = items.first(where: { $0.name == "line" })?.value.flatMap(UUID.init(uuidString:)),
+              let index = items.first(where: { $0.name == "i" })?.value.flatMap(Int.init) else { return }
+        let lines = meeting.hasVoices ? (meeting.lines ?? []) : (meeting.timeline ?? [])
+        guard let line = lines.first(where: { $0.id == lineID }) else { return }
+        let words = line.text.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard words.indices.contains(index) else { return }
+        let fix = items.first(where: { $0.name == "fix" })?.value.flatMap(UUID.init(uuidString:))
+            .flatMap { id in meeting.wordFixes?.first { $0.id == id } }
+        let word = words[index].trimmingCharacters(in: .punctuationCharacters)
+        tapped = TappedWord(lineID: line.id, start: line.start, word: word.isEmpty ? words[index] : word,
+                            next: words.indices.contains(index + 1) ? words[index + 1].trimmingCharacters(in: .punctuationCharacters) : nil,
+                            context: line.text, fix: fix, canPlay: !meeting.audioFile.isEmpty)
     }
 
     /// Opens the share sheet with the transcript as a text file named after the meeting, so it can be saved to Files.
@@ -1189,7 +1262,12 @@ struct TranscriptScreen: View {
                         }
                     }
                     .snapToRules(rp)
-                    Text(terms.isEmpty ? AttributedString(line.text) : TranscriptSearch.highlight(line.text, terms))
+                    Text(lineText(meeting, line))
+                        .tint(.primary)
+                        .environment(\.openURL, OpenURLAction { url in
+                            tapWord(url, meeting: meeting)
+                            return .handled
+                        })
                         .textSelection(.enabled)
                         .onRules(.body, pitch: rp)
                         .snapToRules(rp)
@@ -1213,6 +1291,104 @@ struct TranscriptScreen: View {
         } else {
             Text("No speech was found.").foregroundStyle(.secondary).onRules(.body, pitch: rp)
         }
+    }
+}
+
+struct TappedWord: Identifiable {
+    let id = UUID()
+    var lineID: UUID
+    var start: Double
+    var word: String
+    /// The word after it, offered for names that were split in two.
+    var next: String?
+    var context: String
+    var fix: WordFix?
+    var canPlay: Bool
+}
+
+/// Correct a word in the transcript, or see and undo a word Claude fixed.
+struct CorrectWordSheet: View {
+    enum Action {
+        case correct(heard: String, fixed: String, everywhere: Bool, remember: Bool)
+        case undo(WordFix)
+        case play
+    }
+
+    let word: TappedWord
+    let done: (Action) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var heard = ""
+    @State private var fixed = ""
+    @State private var everywhere = true
+    @FocusState private var focused: Bool
+
+    private var ready: Bool {
+        let h = heard.trimmingCharacters(in: .whitespacesAndNewlines)
+        let f = fixed.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !h.isEmpty && !f.isEmpty && h != f
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text(word.context).font(.callout).foregroundStyle(.secondary).lineLimit(4)
+                }
+                if let fix = word.fix {
+                    Section {
+                        LabeledContent("Heard", value: fix.heard)
+                        LabeledContent("Changed to", value: fix.fixed)
+                        Button("Undo this fix") { done(.undo(fix)); dismiss() }
+                    } header: {
+                        Text("Fixed by Claude")
+                    } footer: {
+                        Text("Undo puts back what was heard everywhere in this meeting.")
+                    }
+                } else {
+                    Section {
+                        TextField("Heard", text: $heard).autocorrectionDisabled()
+                        if let next = word.next, !next.isEmpty, heard == word.word {
+                            Button("Include “\(next)”") { heard = "\(word.word) \(next)" }
+                        }
+                        TextField("Correct to", text: $fixed)
+                            .autocorrectionDisabled()
+                            .focused($focused)
+                        Toggle("Everywhere in this meeting", isOn: $everywhere)
+                    } header: {
+                        Text("Correct")
+                    }
+                    Section {
+                        Button("Correct") {
+                            done(.correct(heard: heard, fixed: fixed, everywhere: everywhere, remember: false)); dismiss()
+                        }
+                        .disabled(!ready)
+                        Button("Correct and add to Words to listen for") {
+                            done(.correct(heard: heard, fixed: fixed, everywhere: everywhere, remember: true)); dismiss()
+                        }
+                        .fontWeight(.semibold)
+                        .disabled(!ready)
+                    } footer: {
+                        Text("Adding it means future meetings listen for “\(fixed.isEmpty ? "it" : fixed)”, and swap it in where it sounds like “\(heard)”.")
+                    }
+                }
+                if word.canPlay {
+                    Section {
+                        Button { done(.play); dismiss() } label: { Label("Play from here", systemImage: "play.fill") }
+                    }
+                }
+            }
+            .navigationTitle(word.fix == nil ? "“\(word.word)”" : "Fixed word")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            }
+            .onAppear {
+                heard = word.word
+                fixed = word.word
+                if word.fix == nil { focused = true }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }
 
