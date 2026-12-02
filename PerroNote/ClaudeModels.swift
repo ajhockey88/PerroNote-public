@@ -103,6 +103,14 @@ enum ClaudeModelGuide {
         }
     }
 
+    /// "claude-sonnet-5-5" reads as "Sonnet 5.5", or the name Anthropic gave it when the list was refreshed.
+    static func shortName(_ id: String) -> String {
+        if let known = ClaudeModels.cached.first(where: { $0.id == id }) { return known.displayName }
+        let parts = id.replacingOccurrences(of: "claude-", with: "").split(separator: "-").map(String.init)
+        guard let family = parts.first else { return id }
+        return ([family.capitalized] + [parts.dropFirst().joined(separator: ".")]).joined(separator: " ")
+    }
+
     /// Known models by rank, then everything else in the order Anthropic lists it (newest first).
     static func sorted(_ models: [ClaudeModels.Model]) -> [ClaudeModels.Model] {
         models.enumerated().sorted { a, b in

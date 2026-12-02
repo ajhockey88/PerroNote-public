@@ -24,7 +24,7 @@ struct ClaudeUsageView: View {
         var id: String { name }
     }
 
-    private var allUsage: [TokenUsage] { store.meetings.flatMap { $0.usage ?? [] } }
+    private var allUsage: [TokenUsage] { store.usageLog.map(\.usage) }
     private var since: Date { Date(timeIntervalSince1970: balanceDate) }
     private var hasBalance: Bool { balance > 0 && balanceDate > 0 }
     private var sinceBalance: [TokenUsage] { hasBalance ? allUsage.filter { $0.date >= since } : allUsage }
@@ -48,8 +48,8 @@ struct ClaudeUsageView: View {
 
     /// Average cost of a meeting's notes and reviews, over meetings that used Claude.
     private var perMeeting: Double? {
-        let costs = store.meetings.compactMap { m -> Double? in
-            let c = cost(m.usage ?? [])
+        let costs = Dictionary(grouping: store.usageLog, by: \.meetingID).values.compactMap { entries -> Double? in
+            let c = cost(entries.map(\.usage))
             return c > 0 ? c : nil
         }
         return costs.isEmpty ? nil : costs.reduce(0, +) / Double(costs.count)
@@ -109,7 +109,10 @@ struct ClaudeUsageView: View {
             Section("This month") {
                 LabeledContent("Requests", value: "\(thisMonth.count)")
                 LabeledContent("Tokens", value: tokensSummary)
-                if let top = mostUsedModel { LabeledContent("Mostly used", value: top) }
+                if let top = mostUsedModel { LabeledContent("Mostly used", value: ClaudeModelGuide.shortName(top)) }
+                NavigationLink { UsageHistoryView() } label: {
+                    Label("History", systemImage: "clock.arrow.circlepath")
+                }
             }
 
             Section {
@@ -127,7 +130,7 @@ struct ClaudeUsageView: View {
                     LabeledContent("Open Anthropic billing") { Image(systemName: "arrow.up.right") }
                 }
             } footer: {
-                Text("Worked out on the phone from what each request used, at list prices, so it is an estimate. Anthropic doesn't share your balance with apps: enter it from console.anthropic.com when you add credit. Usage of deleted meetings is not counted.")
+                Text("Worked out on the phone from what each request used, at list prices, so it is an estimate. Anthropic doesn't share your balance with apps: enter it from console.anthropic.com when you add credit. Usage of deleted meetings still counts.")
             }
         }
         .navigationTitle("Claude usage")

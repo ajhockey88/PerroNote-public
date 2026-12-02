@@ -8,12 +8,15 @@ final class MeetingStore: ObservableObject {
     @Published private(set) var looseItems: [ActionItem] = []
     /// Today's focus: the action items you pinned for the day, in order. Shared with the website as focus.json.
     @Published var focus = TodayFocus.load()
+    /// Every Claude request ever made, kept apart from the meetings so deleting a meeting doesn't hide what it cost.
+    @Published private(set) var usageLog: [UsageLogEntry] = []
 
     private static var documents: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
     }
     private static var indexURL: URL { documents.appendingPathComponent("meetings.json") }
     private static var looseURL: URL { documents.appendingPathComponent("action-items.json") }
+    private static var usageURL: URL { documents.appendingPathComponent("usage-log.json") }
 
     nonisolated static func audioURL(for fileName: String) -> URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -23,6 +26,7 @@ final class MeetingStore: ObservableObject {
     init() {
         load()
         loadLoose()
+        loadUsageLog()
         applyWidgetTicks(saving: false)
         // A run that was interrupted (app killed mid-processing) can be retried from the detail screen.
         for i in meetings.indices where meetings[i].isBusy {
@@ -626,6 +630,41 @@ final class MeetingStore: ObservableObject {
     private func save() {
         guard let data = try? JSONEncoder().encode(meetings) else { return }
         try? data.write(to: Self.indexURL, options: .atomic)
+        syncUsageLog()
         refreshAlerts()
+    }
+
+    private func loadUsageLog() {
+        guard let data = try? Data(contentsOf: Self.usageURL),
+              let decoded = try? JSONDecoder().decode([UsageLogEntry].self, from: data) else { return }
+        usageLog = decoded
+    }
+
+    /// Adds requests the log hasn't seen yet and keeps titles and tags of meetings still on the phone current.
+    /// The first run fills the log from every meeting there is.
+    private func syncUsageLog() {
+        var log = usageLog
+        var index = [UUID: Int]()
+        for (i, e) in log.enumerated() { index[e.usage.id] = i }
+        var changed = false
+        for m in meetings {
+            for u in m.usage ?? [] {
+                if let i = index[u.id] {
+                    if log[i].meetingTitle != m.title || log[i].tags != m.tags || log[i].usage != u {
+                        log[i].meetingTitle = m.title
+                        log[i].tags = m.tags
+                        log[i].usage = u
+                        changed = true
+                    }
+                } else {
+                    index[u.id] = log.count
+                    log.append(UsageLogEntry(usage: u, meetingID: m.id, meetingTitle: m.title, tags: m.tags))
+                    changed = true
+                }
+            }
+        }
+        guard changed else { return }
+        usageLog = log
+        if let data = try? JSONEncoder().encode(log) { try? data.write(to: Self.usageURL, options: .atomic) }
     }
 }
