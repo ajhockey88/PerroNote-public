@@ -1,6 +1,7 @@
 import AVFoundation
 import FluidAudio
 import Foundation
+import UIKit
 
 /// Speech to text with NVIDIA's Parakeet models, run through FluidAudio on the phone. They cope much better
 /// than Apple's built-in recognizer with room recordings and several people talking. Each model downloads
@@ -39,6 +40,9 @@ enum ParakeetTranscriber {
 /// swaps them in where Parakeet wrote something that sounds alike ("in tune" becomes "Intune"). Runs on the phone.
 /// Works a few minutes of audio at a time to keep memory low. Any failure leaves the transcript as it was.
 enum WordListener {
+    /// Names of people in your meetings. A word in the list never replaces one of these ("Chris" stays Chris
+    /// even though it sounds a bit like CORAS). Set by the caller for the length of a transcription.
+    @TaskLocal static var keep: Set<String> = []
     private static let segmentSeconds = 180.0
     private static let margin = 0.5
 
@@ -46,8 +50,14 @@ enum WordListener {
         // Names picked up automatically must clear a higher bar than words you typed yourself.
         let terms = vocabulary.map {
             CustomVocabularyTerm(text: $0.text, aliases: $0.aliases.isEmpty ? nil : $0.aliases,
-                                 minSimilarity: $0.auto == true ? 0.75 : nil)
+                                 minSimilarity: $0.auto == true ? 0.75 : 0.7)
         }
+        // Only the exact ways a word was heard ("chorus" for CORAS) may replace a name or an everyday word.
+        let heardAs = Set(vocabulary.flatMap { $0.aliases }.map(key))
+        let names = Set(keep.map(key))
+        let distinct = Set(tokens.isEmpty ? [] : buildWordTimings(from: tokens).map { key($0.word) })
+        let everyday = await MainActor.run { Set(distinct.filter(isDictionaryWord)) }
+        let protected: (String) -> Bool = { names.contains($0) || everyday.contains($0) }
         // FluidAudio's settings for lists with short words (names like Dan or Emily): short terms need real
         // acoustic evidence instead of winning on the boost alone, and the acoustic "rescue" pass, which
         // turned "email" into "Emily" and "any" into "Anthony", is off.
@@ -83,7 +93,7 @@ enum WordListener {
             let original = segWords.map(\.text).joined(separator: " ")
             if let rescored = await session.rescore(text: original, tokenTimings: local, audioSamples: samples),
                rescored.wasModified {
-                out += merge(segWords, into: rescored.text)
+                out += merge(segWords, into: rescored.text, heardAs: heardAs, protected: protected)
             } else {
                 out += segWords
             }
@@ -124,7 +134,19 @@ enum WordListener {
 
     /// Lines the rescored text up with the timed words and swaps in the changed words, keeping their times.
     /// Unchanged words keep their own times; a changed stretch shares the time of the words it replaced.
-    static func merge(_ words: [TimedWord], into text: String) -> [TimedWord] {
+    static func key(_ s: String) -> String { s.lowercased().filter { $0.isLetter || $0.isNumber || $0 == " " } }
+
+    /// True for an ordinary English word ("service", "planner", "more"), which a listed word must not replace
+    /// unless it is one of the ways that word was heard.
+    @MainActor private static func isDictionaryWord(_ word: String) -> Bool {
+        guard word.count >= 2, !word.contains(" ") else { return false }
+        let range = UITextChecker().rangeOfMisspelledWord(in: word, range: NSRange(location: 0, length: (word as NSString).length),
+                                                          startingAt: 0, wrap: false, language: "en_US")
+        return range.location == NSNotFound
+    }
+
+    static func merge(_ words: [TimedWord], into text: String, heardAs: Set<String> = [],
+                      protected: (String) -> Bool = { _ in false }) -> [TimedWord] {
         let old = words.map(\.text)
         let new = text.split(whereSeparator: \.isWhitespace).map(String.init)
         guard !new.isEmpty, old != new, old.count * new.count <= 4_000_000 else { return words }
@@ -145,6 +167,9 @@ enum WordListener {
             defer { hunkOld = []; hunkNew = [] }
             guard !hunkOld.isEmpty else { return }           // nothing to take times from: drop the insertion
             guard !hunkNew.isEmpty else { out += hunkOld; return }  // never drop words
+            // A name or everyday word stays unless it is exactly how a listed word was heard.
+            let heard = hunkOld.map { key($0.text) }
+            if !heardAs.contains(heard.joined(separator: " ")), heard.contains(where: protected) { out += hunkOld; return }
             let start = hunkOld.first!.start, end = hunkOld.last!.end
             let step = (end - start) / Double(hunkNew.count)
             for (k, w) in hunkNew.enumerated() {

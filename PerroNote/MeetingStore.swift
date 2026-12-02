@@ -430,7 +430,9 @@ final class MeetingStore: ObservableObject {
             let fileURL = Self.audioURL(for: m.audioFile)
             let transcription: TranscriptionResult
             do {
-                transcription = try await Transcriber.transcribe(fileURL: fileURL, vocabulary: listeningWords())
+                transcription = try await WordListener.$keep.withValue(meetingPeopleNames()) {
+                    try await Transcriber.transcribe(fileURL: fileURL, vocabulary: listeningWords())
+                }
             } catch {
                 update(id) { $0.status = .failed; $0.errorMessage = error.localizedDescription }
                 return
@@ -556,6 +558,24 @@ final class MeetingStore: ObservableObject {
             }
             if !$0.titleEdited, let title = found.title { $0.title = title }
         }
+    }
+
+    /// Every name and first name of people in your meetings, which the word list must never replace.
+    func meetingPeopleNames() -> Set<String> {
+        var names: [String] = []
+        for person in people?.people ?? [] { names.append(person.name); names += person.aliases ?? [] }
+        for m in meetings.prefix(300) {
+            names += m.attendeeNames ?? []
+            names += (m.voices ?? []).compactMap(\.name)
+        }
+        let listed = Set(Vocabulary.words.map { $0.text.lowercased() })
+        var out = Set<String>()
+        for name in names {
+            for part in name.split(whereSeparator: \.isWhitespace).map({ $0.lowercased() }) where part.count >= 2 {
+                if !listed.contains(part) && !MeetingNotes.isSpeakerLabel(part) { out.insert(part) }
+            }
+        }
+        return out
     }
 
     /// The words Parakeet listens for: the list in Settings, then people's names and tags when those are on.
