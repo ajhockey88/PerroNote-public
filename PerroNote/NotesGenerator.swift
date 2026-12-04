@@ -47,12 +47,12 @@ enum NotesGenerator {
 
     Rules:
     - Use only what is in the transcript. Never invent attendees, decisions, owners or dates.
-    - Length: there is no length limit. Summarize rather than transcribe, but completeness matters more \
+    - Length: apart from the summary, there is no length limit. Summarize rather than transcribe, but completeness matters more \
     than brevity: keep every distinct point, number, amount, name, system, date, reason, example and \
     commitment that was said, however long the meeting is. Never drop a detail or merge away a point just \
     to keep the notes shorter. A long meeting should produce long, thorough notes.
-    - Summary: covers the purpose, main outcomes and anything urgent. A few sentences for a short \
-    meeting; for a long one, as many sentences or short paragraphs as it takes to cover every main outcome. \
+    - Summary: 2 to 5 sentences covering purpose, main outcomes and anything urgent, however long the \
+    meeting is. The summary is the only part with a length limit; the detail belongs in the topics. \
     Organize it by subject, not by the order things were said: when a subject comes up more than once, \
     cover it in one place in the summary, bringing together everything said about it.
     - Repeated subjects: never split one subject across the notes. Each subject gets exactly one topic, \
