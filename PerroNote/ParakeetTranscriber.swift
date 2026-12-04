@@ -132,6 +132,17 @@ enum WordListener {
         }
     }
 
+    /// The rescorer rebuilds its text without Parakeet's punctuation and capitals, so a word it didn't change
+    /// keeps its original spelling, unless the list gave it capitals ("intune" becomes "Intune").
+    static func keepPunctuation(_ original: String, _ rescored: String) -> String {
+        let core = rescored.trimmingCharacters(in: .punctuationCharacters)
+        let oldCore = original.trimmingCharacters(in: .punctuationCharacters)
+        guard core != oldCore, core.contains(where: \.isUppercase),
+              core.filter(\.isUppercase).count > oldCore.filter(\.isUppercase).count,
+              let r = original.range(of: oldCore) else { return original }
+        return original.replacingCharacters(in: r, with: core)
+    }
+
     /// Lines the rescored text up with the timed words and swaps in the changed words, keeping their times.
     /// Unchanged words keep their own times; a changed stretch shares the time of the words it replaced.
     static func key(_ s: String) -> String { s.lowercased().filter { $0.isLetter || $0.isNumber || $0 == " " } }
@@ -190,7 +201,7 @@ enum WordListener {
         while i < n || j < m {
             if i < n, j < m, a[i] == b[j] {
                 flush()
-                out.append(TimedWord(text: new[j], start: words[i].start, end: words[i].end))
+                out.append(TimedWord(text: keepPunctuation(words[i].text, new[j]), start: words[i].start, end: words[i].end))
                 i += 1; j += 1
             } else if j < m, i == n || table[i][j + 1] >= table[i + 1][j] {
                 hunkNew.append(new[j]); j += 1

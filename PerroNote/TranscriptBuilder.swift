@@ -28,6 +28,54 @@ enum TranscriptBuilder {
         return out
     }
 
+    /// The timed pieces joined into readable paragraphs for a transcript without voices: pieces are cut at
+    /// every short pause, often mid-sentence, so a paragraph only ends at the end of a sentence (or a long pause).
+    /// Each paragraph keeps the id and start of its first piece, so search, playback and corrections still find it.
+    static func paragraphs(_ pieces: [TranscriptLine]) -> [TranscriptLine] {
+        var out: [TranscriptLine] = []
+        var current: TranscriptLine?
+        var words = 0
+        for piece in pieces {
+            let text = piece.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            let n = text.split(whereSeparator: \.isWhitespace).count
+            if var line = current {
+                let gap = piece.start - line.end
+                let ended = endsSentence(line.text)
+                let breakHere = gap >= 3 || (ended && words >= 40) || words + n > 160
+                if !breakHere {
+                    line.text += " " + text
+                    line.end = max(line.end, piece.end)
+                    current = line
+                    words += n
+                    continue
+                }
+                out.append(line)
+            }
+            var line = piece
+            line.text = text
+            current = line
+            words = n
+        }
+        if let line = current { out.append(line) }
+        return out
+    }
+
+    /// Words with times guessed from the timed pieces (each piece's time shared evenly by its words),
+    /// for finding voices again without transcribing the audio again.
+    static func words(from pieces: [TranscriptLine]) -> [TimedWord] {
+        var out: [TimedWord] = []
+        for piece in pieces {
+            let parts = piece.text.split(whereSeparator: \.isWhitespace).map(String.init)
+            guard !parts.isEmpty else { continue }
+            let step = max(0, piece.end - piece.start) / Double(parts.count)
+            for (k, w) in parts.enumerated() {
+                out.append(TimedWord(text: w, start: piece.start + step * Double(k), end: piece.start + step * Double(k + 1)))
+            }
+        }
+        return out
+    }
+
     /// Voices that spoke less than this are treated as noise.
     private static let minimumTalkTime = 1.5
 

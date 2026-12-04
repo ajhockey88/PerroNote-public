@@ -171,7 +171,8 @@ struct MeetingNotes: Codable, Hashable {
         func has(_ name: String) -> Bool { attendees.contains { $0.caseInsensitiveCompare(name) == .orderedSame } }
         var unnamed: [DetectedVoice] = []
         for voice in voices {
-            if let raw = voice.name ?? voice.mentionedName {
+            // The same name the transcript shows: confirmed, or a saved voice's match, or what the conversation said.
+            if let raw = voice.name ?? voice.suggestedName ?? voice.mentionedName {
                 let name = AliasBook.canonical(raw)
                 if !has(name) { attendees.append(name) }
             } else {
@@ -303,6 +304,10 @@ struct Meeting: Codable, Identifiable, Hashable {
     var isBusy: Bool { status == .transcribing || status == .diarizing || status == .generating }
 
     var hasVoices: Bool { (voices?.count ?? 0) > 1 }
+    /// The transcript as shown and exported: turns by voice, or else the timed pieces joined into paragraphs.
+    var shownLines: [TranscriptLine] {
+        hasVoices ? (lines ?? []) : TranscriptBuilder.paragraphs(timeline ?? [])
+    }
     var voicesNeedIdentifying: Bool { hasVoices && !(speakersConfirmed ?? false) }
 
     func label(for speaker: String?) -> String {

@@ -472,11 +472,13 @@ final class MeetingStore: ObservableObject {
                         if built.voices.count > 1 {
                             $0.lines = built.lines
                             $0.voices = built.voices
+                        } else if voiceCount == nil {
+                            $0.voiceNote = [$0.voiceNote, Self.oneVoiceNote].compactMap { $0 }.joined(separator: " ")
                         }
                     }
                 } catch {
                     update(id) {
-                        let why = "Voices could not be told apart: \(error.localizedDescription)"
+                        let why = "Voices could not be told apart: \(error.localizedDescription) \(Self.tryVoicesAgain)"
                         $0.voiceNote = [$0.voiceNote, why].compactMap { $0 }.joined(separator: " ")
                     }
                 }
@@ -534,6 +536,54 @@ final class MeetingStore: ObservableObject {
         } catch {
             update(id) { $0.status = .failed; $0.errorMessage = error.localizedDescription }
         }
+    }
+
+    private static let tryVoicesAgain = "Tap \u{22EF} > Find voices to try again; the transcript stays as it is."
+    private static let oneVoiceNote = "Only one voice was found. If more people spoke, tap \u{22EF} > Find voices and choose how many."
+
+    /// The note without what an earlier attempt at finding voices said.
+    private static func dropVoiceNotes(_ note: String?) -> String? {
+        guard var note else { return nil }
+        for marker in ["Voices could not be told apart:", oneVoiceNote] {
+            if let r = note.range(of: marker) { note = String(note[..<r.lowerBound]) }
+        }
+        note = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        return note.isEmpty ? nil : note
+    }
+
+    /// Finds who spoke in a meeting that has a transcript but no voices, without transcribing it again,
+    /// so corrections and word fixes stay. Word times are guessed from the transcript's timed pieces.
+    func findVoices(_ id: UUID, voiceCount: Int? = nil) async {
+        ensureLoaded(id)
+        guard let m = meeting(id), !m.isBusy, !m.audioFile.isEmpty,
+              let timeline = m.timeline, !timeline.isEmpty else { return }
+        let previous = m.status
+        update(id) { $0.status = .diarizing; $0.errorMessage = nil }
+        await ProcessingGate.shared.enter()
+        let words = TranscriptBuilder.words(from: timeline)
+        do {
+            let found = try await SpeakerDiarizer.run(fileURL: Self.audioURL(for: m.audioFile), speakers: voiceCount)
+            let suggest: ([Float]) -> Person? = { [weak self] embedding in self?.people?.suggest(for: embedding) }
+            let built = TranscriptBuilder.build(words: words, diarization: found, suggest: suggest)
+            update(id) {
+                $0.voiceNote = Self.dropVoiceNotes($0.voiceNote)
+                if built.voices.count > 1 {
+                    $0.lines = built.lines
+                    $0.voices = built.voices
+                    $0.speakersConfirmed = nil
+                } else {
+                    $0.voiceNote = [$0.voiceNote, Self.oneVoiceNote].compactMap { $0 }.joined(separator: " ")
+                }
+            }
+        } catch {
+            update(id) {
+                let why = "Voices could not be told apart: \(error.localizedDescription) \(Self.tryVoicesAgain)"
+                $0.voiceNote = [Self.dropVoiceNotes($0.voiceNote), why].compactMap { $0 }.joined(separator: " ")
+            }
+        }
+        await ProcessingGate.shared.leave()
+        await findNames(id)
+        update(id) { $0.status = previous }
     }
 
     /// Names unnamed voices from the conversation with the small model, and gives the meeting a title.
@@ -643,7 +693,8 @@ final class MeetingStore: ObservableObject {
             guard var list = lines else { return }
             for i in list.indices {
                 if let span {
-                    if primary { guard list[i].id == span.id else { continue } }
+                    if primary && primaryIsLines { guard list[i].id == span.id else { continue } }
+                    else if primary { guard list[i].start >= span.start && list[i].start <= span.end else { continue } }
                     else { guard list[i].end > span.start && list[i].start < span.end else { continue } }
                 }
                 let r = WordReplace.replace(heard, with: fixed, in: list[i].text)
@@ -654,7 +705,8 @@ final class MeetingStore: ObservableObject {
             }
             lines = list
         }
-        let span = onlyLine.flatMap { id in (primaryIsLines ? m.lines : m.timeline)?.first { $0.id == id } }
+        // The line on screen: a voice's turn, or a paragraph of timed pieces.
+        let span = onlyLine.flatMap { id in m.shownLines.first { $0.id == id } }
         if onlyLine != nil && span == nil { return 0 }
         fix(&m.lines, primary: primaryIsLines, span: span)
         fix(&m.timeline, primary: !primaryIsLines, span: span)
@@ -707,6 +759,9 @@ final class MeetingStore: ObservableObject {
         var renames: [String: String] = [:]
         for voice in m.voices ?? [] {
             if let old = oldLabels[voice.id], old != voice.label { renames[old] = voice.label }
+            // Notes written before the guess showed may still say "Speaker 1" for a voice that now has a name.
+            let generic = "Speaker \(voice.id)"
+            if voice.name != nil, renames[generic] == nil, generic != voice.label { renames[generic] = voice.label }
         }
         for (old, new) in renames where !MeetingNotes.isSpeakerLabel(old) && oldConfirmed.contains(old.lowercased()) {
             people.addAlias(old, to: new)

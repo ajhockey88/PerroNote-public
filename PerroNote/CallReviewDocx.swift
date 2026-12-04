@@ -149,7 +149,7 @@ enum CallReviewDocx {
             body += D.section("Caller pain points", review.painPoints)
         }
         if sections.contains(.transcript) {
-            let lines = (meeting.hasVoices ? meeting.lines : meeting.timeline) ?? []
+            let lines = meeting.shownLines
             if !lines.isEmpty {
                 body += D.para("Heading1", "Transcript")
                 for line in lines where !line.text.trimmingCharacters(in: .whitespaces).isEmpty {
