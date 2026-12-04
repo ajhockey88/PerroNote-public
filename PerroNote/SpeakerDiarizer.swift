@@ -1,3 +1,4 @@
+import CoreML
 import FluidAudio
 import Foundation
 
@@ -51,10 +52,31 @@ enum SpeakerDiarizer {
         return OfflineDiarizerManager(config: config)
     }
 
+    /// Runs on the GPU and Neural Engine first. iOS stops those when the phone locks or another app opens
+    /// ("Unable to compute the asynchronous prediction using ML Program"), which long meetings often hit,
+    /// so a failed run goes again on the processor alone, which keeps working in the background.
     static func run(fileURL: URL, speakers: Int? = nil) async throws -> DiarizationOutput {
         do {
+            return try await runOnce(fileURL: fileURL, speakers: speakers, cpuOnly: false)
+        } catch {
+            do {
+                return try await runOnce(fileURL: fileURL, speakers: speakers, cpuOnly: true)
+            } catch {
+                throw DiarizerError.failed(error.localizedDescription)
+            }
+        }
+    }
+
+    private static func runOnce(fileURL: URL, speakers: Int?, cpuOnly: Bool) async throws -> DiarizationOutput {
+        do {
             let manager = makeManager(speakers: speakers)
-            try await manager.prepareModels()
+            if cpuOnly {
+                let configuration = MLModelConfiguration()
+                configuration.computeUnits = .cpuOnly
+                try await manager.prepareModels(configuration: configuration)
+            } else {
+                try await manager.prepareModels()
+            }
             let result = try await manager.process(fileURL)
             let segments = result.segments.map {
                 DiarizedSegment(speaker: $0.speakerId, start: Double($0.startTimeSeconds),

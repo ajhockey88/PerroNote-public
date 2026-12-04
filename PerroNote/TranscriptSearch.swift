@@ -41,7 +41,7 @@ enum TranscriptSearch {
         for meeting in meetings.sorted(by: { $0.date > $1.date }) {
             var hits: [Hit] = []
             // The same lines the transcript screen shows.
-            let shown = meeting.hasVoices ? (meeting.lines ?? []) : (meeting.timeline ?? [])
+            let shown = meeting.shownLines
             if !shown.isEmpty {
                 for line in shown where matches(line.text, words) {
                     let name = line.speaker != nil ? meeting.label(for: line.speaker) : nil

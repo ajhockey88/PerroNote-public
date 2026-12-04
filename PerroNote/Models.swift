@@ -303,6 +303,10 @@ struct Meeting: Codable, Identifiable, Hashable {
     var isBusy: Bool { status == .transcribing || status == .diarizing || status == .generating }
 
     var hasVoices: Bool { (voices?.count ?? 0) > 1 }
+    /// The transcript as shown and exported: turns by voice, or else the timed pieces joined into paragraphs.
+    var shownLines: [TranscriptLine] {
+        hasVoices ? (lines ?? []) : TranscriptBuilder.paragraphs(timeline ?? [])
+    }
     var voicesNeedIdentifying: Bool { hasVoices && !(speakersConfirmed ?? false) }
 
     func label(for speaker: String?) -> String {

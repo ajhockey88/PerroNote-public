@@ -6,7 +6,7 @@ import Foundation
 enum MeetingExport {
     /// The transcript as plain text: who spoke and when, one turn per paragraph.
     static func transcriptText(for meeting: Meeting) -> String {
-        let lines = (meeting.hasVoices ? meeting.lines : meeting.timeline) ?? []
+        let lines = meeting.shownLines
         var header = "\(meeting.title)\n\(meeting.date.formatted(date: .long, time: .shortened))\n\n"
         let summary = (meeting.notes?.summary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if !summary.isEmpty { header += "Meeting summary: \(summary)\n\n" }
@@ -40,7 +40,7 @@ enum MeetingExport {
 
     /// The transcript as an email body: title, date, who was there, then each turn with its time and speaker.
     static func transcriptHTML(for meeting: Meeting) -> String {
-        let lines = ((meeting.hasVoices ? meeting.lines : meeting.timeline) ?? [])
+        let lines = meeting.shownLines
             .filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         let attendees = attendeeList(meeting)
         var rows = ""

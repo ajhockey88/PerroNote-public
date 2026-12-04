@@ -27,6 +27,8 @@ struct MeetingDetailView: View {
     @State private var playingKey: String?
     @State private var showUsage = false
     @State private var askingVoices = false
+    /// The people sheet finds voices in the existing transcript instead of transcribing again.
+    @State private var voicesOnly = false
     @State private var editingTags = false
     @State private var customAddress = false
     @State private var customEmail = ""
@@ -131,9 +133,14 @@ struct MeetingDetailView: View {
                     .pickerStyle(.wheel)
                     Button {
                         askingVoices = false
-                        startRegenerate(meeting, transcript: true)
+                        if voicesOnly {
+                            let count = voiceCount > 1 ? voiceCount : nil
+                            Task { await store.findVoices(id, voiceCount: count) }
+                        } else {
+                            startRegenerate(meeting, transcript: true)
+                        }
                     } label: {
-                        Text("Re-transcribe").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 12)
+                        Text(voicesOnly ? "Find voices" : "Re-transcribe").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 12)
                     }
                     .buttonStyle(.borderedProminent)
                     Button("Cancel", role: .cancel) { askingVoices = false }
@@ -263,6 +270,12 @@ struct MeetingDetailView: View {
                         Label(meeting.notes == nil ? "Write notes as\u{2026}" : "Redraft as\u{2026}", systemImage: "rectangle.3.group")
                     }
                     .disabled(meeting.isBusy)
+                    if !meeting.hasVoices, !meeting.audioFile.isEmpty, !(meeting.timeline ?? []).isEmpty {
+                        Button { voiceCount = 0; voicesOnly = true; askingVoices = true } label: {
+                            Label("Find voices", systemImage: "person.wave.2")
+                        }
+                        .disabled(meeting.isBusy)
+                    }
                     Button { regenerate(meeting, transcript: true) } label: {
                         Label("Re-transcribe and find voices", systemImage: "arrow.clockwise")
                     }
@@ -349,7 +362,7 @@ struct MeetingDetailView: View {
     private func regenerate(_ meeting: Meeting, transcript: Bool) {
         redraftTemplate = nil
         redraftStandard = false
-        if transcript { voiceCount = meeting.voices?.count ?? 0; askingVoices = true; return }
+        if transcript { voiceCount = meeting.voices?.count ?? 0; voicesOnly = false; askingVoices = true; return }
         startRegenerate(meeting, transcript: false)
     }
 
@@ -1213,8 +1226,7 @@ struct TranscriptScreen: View {
               let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
               let lineID = items.first(where: { $0.name == "line" })?.value.flatMap(UUID.init(uuidString:)),
               let index = items.first(where: { $0.name == "i" })?.value.flatMap(Int.init) else { return }
-        let lines = meeting.hasVoices ? (meeting.lines ?? []) : (meeting.timeline ?? [])
-        guard let line = lines.first(where: { $0.id == lineID }) else { return }
+        guard let line = meeting.shownLines.first(where: { $0.id == lineID }) else { return }
         let words = line.text.split(whereSeparator: \.isWhitespace).map(String.init)
         guard words.indices.contains(index) else { return }
         let fix = items.first(where: { $0.name == "fix" })?.value.flatMap(UUID.init(uuidString:))
@@ -1239,7 +1251,7 @@ struct TranscriptScreen: View {
 
     @ViewBuilder
     private func content(_ meeting: Meeting) -> some View {
-        let lines = meeting.hasVoices ? (meeting.lines ?? []) : (meeting.timeline ?? [])
+        let lines = meeting.shownLines
         if !lines.isEmpty {
             ScrollViewReader { proxy in
             VStack(alignment: .leading, spacing: paper ? 0 : 14) {
