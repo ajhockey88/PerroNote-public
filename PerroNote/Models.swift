@@ -171,7 +171,8 @@ struct MeetingNotes: Codable, Hashable {
         func has(_ name: String) -> Bool { attendees.contains { $0.caseInsensitiveCompare(name) == .orderedSame } }
         var unnamed: [DetectedVoice] = []
         for voice in voices {
-            if let raw = voice.name ?? voice.mentionedName {
+            // The same name the transcript shows: confirmed, or a saved voice's match, or what the conversation said.
+            if let raw = voice.name ?? voice.suggestedName ?? voice.mentionedName {
                 let name = AliasBook.canonical(raw)
                 if !has(name) { attendees.append(name) }
             } else {

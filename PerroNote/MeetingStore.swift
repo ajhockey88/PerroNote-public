@@ -752,6 +752,9 @@ final class MeetingStore: ObservableObject {
         var renames: [String: String] = [:]
         for voice in m.voices ?? [] {
             if let old = oldLabels[voice.id], old != voice.label { renames[old] = voice.label }
+            // Notes written before the guess showed may still say "Speaker 1" for a voice that now has a name.
+            let generic = "Speaker \(voice.id)"
+            if voice.name != nil, renames[generic] == nil, generic != voice.label { renames[generic] = voice.label }
         }
         for (old, new) in renames where !MeetingNotes.isSpeakerLabel(old) && oldConfirmed.contains(old.lowercased()) {
             people.addAlias(old, to: new)
