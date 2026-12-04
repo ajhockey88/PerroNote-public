@@ -163,13 +163,24 @@ enum WordListener {
         var out: [TimedWord] = []
         var i = 0, j = 0
         var hunkOld: [TimedWord] = [], hunkNew: [String] = []
+        // Words Parakeet capitalized in mid-sentence are names it recognized ("Karen"); a listed name
+        // must not overwrite them ("Kameron") unless that is exactly how the listed name was heard.
+        var namedOld = false
+        func isName(_ index: Int) -> Bool {
+            guard index > 0, let c = words[index].text.first, c.isUppercase, words[index].text.count >= 3,
+                  words[index].text != "I'm", words[index].text != "I'll" else { return false }
+            let previous = words[index - 1].text
+            return !(previous.hasSuffix(".") || previous.hasSuffix("?") || previous.hasSuffix("!"))
+        }
         func flush() {
-            defer { hunkOld = []; hunkNew = [] }
+            defer { hunkOld = []; hunkNew = []; namedOld = false }
             guard !hunkOld.isEmpty else { return }           // nothing to take times from: drop the insertion
             guard !hunkNew.isEmpty else { out += hunkOld; return }  // never drop words
             // A name or everyday word stays unless it is exactly how a listed word was heard.
             let heard = hunkOld.map { key($0.text) }
-            if !heardAs.contains(heard.joined(separator: " ")), heard.contains(where: protected) { out += hunkOld; return }
+            if !heardAs.contains(heard.joined(separator: " ")), namedOld || heard.contains(where: protected) {
+                out += hunkOld; return
+            }
             let start = hunkOld.first!.start, end = hunkOld.last!.end
             let step = (end - start) / Double(hunkNew.count)
             for (k, w) in hunkNew.enumerated() {
@@ -184,6 +195,7 @@ enum WordListener {
             } else if j < m, i == n || table[i][j + 1] >= table[i + 1][j] {
                 hunkNew.append(new[j]); j += 1
             } else {
+                if isName(i) { namedOld = true }
                 hunkOld.append(words[i]); i += 1
             }
         }
