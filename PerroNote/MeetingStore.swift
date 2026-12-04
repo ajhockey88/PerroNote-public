@@ -592,11 +592,18 @@ final class MeetingStore: ObservableObject {
         guard AfterMeeting.findsNames, let m = meeting(id),
               !(Keychain.get(NotesGenerator.apiKeyName) ?? "").isEmpty else { return }
         let needsNames = m.hasVoices && (m.voices ?? []).contains { $0.name == nil && $0.suggestedName == nil }
-        let fixes = Vocabulary.claudeFixes && !(m.wordFixes ?? []).contains { $0.byClaude }
-        guard needsNames || !m.titleEdited || fixes else { return }
+        let alreadyFixed = (m.wordFixes ?? []).contains { $0.byClaude }
+        let fixes = Vocabulary.claudeFixes && !alreadyFixed
+        let fixNames = AfterMeeting.fixesNames && !alreadyFixed
+        guard needsNames || !m.titleEdited || fixes || fixNames else { return }
         update(id) { $0.status = .diarizing }
-        guard let found = try? await NameFinder.find(in: m, fixWords: fixes,
-                                                    vocabulary: listeningWords().map(\.text)) else { return }
+        var present = m.attendeeNames ?? []
+        present += (m.voices ?? []).compactMap { $0.name ?? $0.suggestedName }
+        var seen = Set<String>()
+        present = present.filter { !MeetingNotes.isSpeakerLabel($0) && seen.insert($0.lowercased()).inserted }
+        let me = UserDefaults.standard.string(forKey: BannerSettings.myNameKey)
+        guard let found = try? await NameFinder.find(in: m, fixWords: fixes, fixNames: fixNames, inMeeting: present,
+                                                    recordedBy: me, vocabulary: listeningWords().map(\.text)) else { return }
         update(id) {
             $0.usage = ($0.usage ?? []) + [TokenUsage(kind: .names, model: NameFinder.model, json: found.usage)]
             for fix in found.fixes { Self.replace(fix.heard, with: fix.fixed, in: &$0, byClaude: true) }

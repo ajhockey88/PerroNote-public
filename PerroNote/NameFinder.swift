@@ -6,6 +6,7 @@ enum AfterMeeting {
     static let writeNotesKey = "after-meeting-write-notes"
     static let tagsKey = "after-meeting-note-tags"
     static let findNamesKey = "after-meeting-find-names"
+    static let fixNamesKey = "after-meeting-fix-names"
 
     static var writesNotes: Bool { UserDefaults.standard.bool(forKey: writeNotesKey) }
 
@@ -17,6 +18,10 @@ enum AfterMeeting {
 
     /// On unless turned off: a small, cheap request that only works out who is speaking.
     static var findsNames: Bool { UserDefaults.standard.object(forKey: findNamesKey) as? Bool ?? true }
+
+    /// On unless turned off: the same request also corrects a name that fits nobody in the meeting
+    /// ("Hey Karen" when you just joined and no Karen is there becomes "Hey Anthony").
+    static var fixesNames: Bool { UserDefaults.standard.object(forKey: fixNamesKey) as? Bool ?? true }
 
     static func writesNotes(for meeting: Meeting) -> Bool {
         if writesNotes { return true }
@@ -57,6 +62,17 @@ enum NameFinder {
     on by name right before or after speaking). Leave a speaker out when it is not clear. Never give two \
     speakers the same name. Labels that are already real names need no entry.
     - title: a short title for the meeting, 2 to 6 words, from its main subject.
+    """
+
+    private static let nameFixPrompt = """
+
+    - name_fixes: only when asked. Speech recognition sometimes writes a person's name as a different, \
+    real-sounding name. When a name in the transcript fits nobody in the meeting and the conversation makes it \
+    clear which person in the meeting was meant (most often someone greeted or addressed as they join, or \
+    someone called on by name who then answers), give the corrected name. "heard" must be the exact text as \
+    written, including one word before the name (for example "Hey Karen"), so only that spot changes. Use the \
+    people listed as being in the meeting. Leave names alone that could be someone who is talked about but \
+    absent, and leave out anything you are not sure of. Most transcripts need no name fixes.
     """
 
     private static let fixPrompt = """
@@ -105,7 +121,8 @@ enum NameFinder {
         ]
     }
 
-    static func find(in meeting: Meeting, fixWords: Bool = false, vocabulary: [String]? = nil) async throws -> FoundNames {
+    static func find(in meeting: Meeting, fixWords: Bool = false, fixNames: Bool = false, inMeeting: [String] = [],
+                     recordedBy: String? = nil, vocabulary: [String]? = nil) async throws -> FoundNames {
         guard let key = Keychain.get(NotesGenerator.apiKeyName), !key.isEmpty else { throw NotesError.missingKey }
         let text = meeting.timedTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw NotesError.emptyTranscript }
@@ -114,13 +131,22 @@ enum NameFinder {
         if !vocabulary.isEmpty {
             message += "Names and terms that may come up, spelled correctly: \(vocabulary.joined(separator: ", "))\n\n"
         }
+        if fixNames {
+            if let me = recordedBy?.trimmingCharacters(in: .whitespacesAndNewlines), !me.isEmpty {
+                message += "This meeting was recorded by \(me), who is in it.\n"
+            }
+            let others = inMeeting.filter { $0.caseInsensitiveCompare(recordedBy ?? "") != .orderedSame }
+            if !others.isEmpty { message += "Also known to be in it: \(others.joined(separator: ", ")).\n" }
+            message += "Also list name_fixes.\n\n"
+        }
         if fixWords { message += "Also list word_fixes.\n\n" }
         message += "Transcript:\n\(text)"
 
         var tool = Self.tool
-        if fixWords, var schema = tool["input_schema"] as? [String: Any],
+        if fixWords || fixNames, var schema = tool["input_schema"] as? [String: Any],
            var properties = schema["properties"] as? [String: Any] {
-            properties["word_fixes"] = fixProperty
+            if fixWords { properties["word_fixes"] = fixProperty }
+            if fixNames { properties["name_fixes"] = fixProperty }
             schema["properties"] = properties
             tool["input_schema"] = schema
         }
@@ -130,7 +156,7 @@ enum NameFinder {
             "max_tokens": 4000,
             "stream": true,
             "output_config": ["effort": "low"],
-            "system": fixWords ? systemPrompt + fixPrompt : systemPrompt,
+            "system": systemPrompt + (fixNames ? nameFixPrompt : "") + (fixWords ? fixPrompt : ""),
             "tools": [tool],
             "tool_choice": ["type": "auto"],
             "messages": [["role": "user", "content": message]],
@@ -150,7 +176,7 @@ enum NameFinder {
             if !id.isEmpty { names[id] = name }
         }
         var fixes: [(heard: String, fixed: String)] = []
-        for raw in input["word_fixes"] as? [[String: Any]] ?? [] {
+        for raw in (input["name_fixes"] as? [[String: Any]] ?? []) + (input["word_fixes"] as? [[String: Any]] ?? []) {
             guard let heard = (raw["heard"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   let fixed = (raw["fixed"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !heard.isEmpty, !fixed.isEmpty, heard != fixed,

@@ -17,6 +17,7 @@ struct SettingsView: View {
     @State private var claudeModels = ClaudeModels.cached
     @AppStorage(AfterMeeting.writeNotesKey) private var writeNotesRightAway = false
     @AppStorage(AfterMeeting.findNamesKey) private var findNames = true
+    @AppStorage(AfterMeeting.fixNamesKey) private var fixNames = true
     @State private var noteTags = AfterMeeting.noteTags
     @State private var refreshingModels = false
     @State private var modelsMessage: String?
@@ -266,10 +267,17 @@ struct SettingsView: View {
 
             Section {
                 Toggle("Find names from the transcript", isOn: $findNames)
+                Toggle(isOn: $fixNames) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Fix misheard names")
+                        Text("In the same request, no extra cost").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .disabled(!findNames)
             } header: {
                 Text("Names")
             } footer: {
-                Text("Uses Haiku 5.5 to read who is speaking and give the meeting a title, usually well under a cent. Saved voices are always named on the phone for free. Off: only saved voices get names until you write notes.")
+                Text("Uses Haiku 5.5 to read who is speaking and give the meeting a title, usually well under a cent. Saved voices are always named on the phone for free. Off: only saved voices get names until you write notes. Fix misheard names corrects a name that fits nobody in the meeting to the person clearly meant, like \u{201C}Hey Karen\u{201D} to \u{201C}Hey Anthony\u{201D} when you just joined. It uses your name from Settings and the speakers. Fixed names are green: tap one to undo it.")
             }
 
             Section {
